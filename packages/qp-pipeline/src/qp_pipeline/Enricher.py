@@ -56,7 +56,6 @@ MAX_WORKERS = 1
 
 # LLM client hardening. The openai library's defaults (10 min read timeout, 2 retries) let a
 # hung llama server stall a run for half an hour per call.
-JUDGE_ANSWER_TOKENS = 220  # a short JSON object with two one-line notes and a claim list
 LLM_TIMEOUT_S = float(os.environ.get("LLM_TIMEOUT_S", "120"))
 LLM_MAX_RETRIES = 1
 LLM_HEALTH_TIMEOUT_S = 5.0  # per-file health probe
@@ -546,23 +545,6 @@ class LLMClient:
             candidates.append(item)
         return self._deduplicate_candidates(candidates)
 
-    def judge_pair(self, question: str, answer: str, quote: str) -> Optional[Dict[str, bool]]:
-        """Ask the served model whether the answer answers the question and is backed by the quote.
-
-        Returns {"answers_question": bool, "supported": bool}, or None when the reply has no
-        verdict (the pair is then left as the deterministic checks judged it). The two booleans are
-        read straight from the text: small models often add stray braces that JSON repair misreads.
-        """
-        prompt = self.prompts.judge(question, answer, quote)
-        text = self._chat(prompt.system, prompt.user, JUDGE_ANSWER_TOKENS)
-        verdict: Dict[str, bool] = {}
-        for key in ("answers_question", "supported"):
-            m = re.search(rf'"{key}"\s*:\s*(true|false)', text, re.IGNORECASE)
-            if not m:
-                return None
-            verdict[key] = m.group(1).lower() == "true"
-        return verdict
-
     def generate_reference_answer(
         self, question: str, chunk_content: str, source_quote: str = ""
     ) -> str:
@@ -578,20 +560,15 @@ class EnrichmentManager:
         llm: Optional[LLMClient] = None,
         validator: Optional["AnswerValidator"] = None,
         verifier: Optional[Any] = None,
-        verify_llm: Optional[bool] = None,
     ):
         """`validator` / `verifier` are anything with `.validate(question, answer, chunk, quote)`.
         The validator checks math chunks; the verifier (verify.PairVerifier) checks prose. Injecting
-        only a validator replaces both, which keeps tests free of models. `verify_llm` (default:
-        QP_VERIFY_LLM=1) adds one LLM call per surviving pair to judge it."""
+        only a validator replaces both, which keeps tests free of models."""
         logger.info("🚀 Starting Optimized Two-Pass Pipeline...")
         self.db = DBManager(db_path or DB_PATH)
         self.llm = llm or LLMClient(LLAMA_API_URL)
         self.validator = validator or AnswerValidator()
         self.verifier = verifier or (validator if validator is not None else verify.PairVerifier())
-        if verify_llm is None:
-            verify_llm = os.environ.get("QP_VERIFY_LLM", "").strip().lower() in ("1", "true", "yes")
-        self.verify_llm = verify_llm
 
     def _process_chunk(self, chunk: Dict, context_str: str) -> Tuple[bool, str]:
         """
@@ -732,12 +709,6 @@ class EnrichmentManager:
 
             checker = self.validator if ctype == "math" else self.verifier
             is_valid, reason = checker.validate(question, answer, content, source_quote)
-            if is_valid and self.verify_llm and ctype != "math":
-                verdict = self.llm.judge_pair(question, answer, source_quote)
-                if verdict and not verdict["answers_question"]:
-                    is_valid, reason = False, "LLM judge: answer does not answer the question"
-                elif verdict and not verdict["supported"]:
-                    is_valid, reason = False, "LLM judge: answer not supported by the quote"
             if is_valid:
                 cand["answer"] = answer
                 cand["type"] = DIFFICULTY_TYPE.get(level, "Fact")

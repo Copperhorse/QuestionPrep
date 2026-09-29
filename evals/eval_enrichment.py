@@ -245,7 +245,7 @@ def run_one(model: str, prompt_set: str, budget: int, chunks, tag: str, validato
                 from qp_pipeline import verify
 
                 manager = Enricher.EnrichmentManager(db_path=str(scratch), llm=llm, validator=validator,
-                                                     verifier=verify.PairVerifier(), verify_llm=(verifier == "new+judge"))
+                                                     verifier=verify.PairVerifier())
             started = time.time()
             try:
                 manager.enrich_single_file(file_id)
@@ -390,7 +390,7 @@ def main():
     run.add_argument("--budgets", default="1024")
     run.add_argument("--chunks", default="core", help="core | smoke | comma-separated chunk_index values")
     run.add_argument("--tag", default="exp")
-    run.add_argument("--verifier", choices=["legacy", "new", "new+judge"], default="new",
+    run.add_argument("--verifier", choices=["legacy", "new"], default="new",
                      help="how question/answer pairs are checked (legacy = the checks before verify.py)")
     run.add_argument("--cooldown", type=int, default=COOLDOWN_S, help="seconds to let the GPU rest after each run (0 = off)")
     rep = sub.add_parser("report")

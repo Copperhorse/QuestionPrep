@@ -116,8 +116,49 @@ def score(name, check, pairs, chunks, verbose=False):
             "fa_syn": len(fa_syn), "syn_bad": len(syn_bad)}
 
 
+_JUDGE_SYSTEM = "You are a strict grader of question-answer pairs. You compare an answer with a source quote. Output ONLY valid JSON."
+_JUDGE_USER = """### SOURCE QUOTE
+{quote}
+
+### QUESTION
+{question}
+
+### ANSWER
+{answer}
+
+### TASK
+Grade the ANSWER. Work in this order:
+1. "asked_for": in 3 to 8 words, what kind of thing does the QUESTION ask for (a number, a name, a reason,
+   a purpose, a method, a difference, ...)?
+2. "answer_gives": in 3 to 8 words, what kind of thing does the ANSWER actually give?
+3. "answers_question": true only if "answer_gives" is the same kind of thing as "asked_for" AND the ANSWER
+   is more than a repetition of the QUESTION's own words.
+4. "unsupported": list every claim in the ANSWER that the SOURCE QUOTE does not state (empty list if none).
+5. "supported": true only if "unsupported" is empty.
+
+### OUTPUT (JSON only)
+{{"asked_for": "...", "answer_gives": "...", "answers_question": true, "unsupported": [], "supported": true}}
+"""
+
+
+def _judge(client, question, answer, quote):
+    """{"answers_question": bool, "supported": bool} from the served model, or None without a verdict.
+    The booleans are read from the text: small models add stray braces that JSON repair misreads."""
+    import re
+
+    text = client._chat(_JUDGE_SYSTEM, _JUDGE_USER.format(quote=quote, question=question, answer=answer), 220)
+    out = {}
+    for key in ("answers_question", "supported"):
+        m = re.search(rf'"{key}"\s*:\s*(true|false)', text, re.IGNORECASE)
+        if not m:
+            return None
+        out[key] = m.group(1).lower() == "true"
+    return out
+
+
 def score_judge(model_key, pairs, chunks, n_good, n_syn, seed=11):
-    """Run the optional LLM judge (LLMClient.judge_pair) with a served model on a sample of the gold set.
+    """Run an LLM as judge with a served model on a sample of the gold set (an experiment, not a pipeline
+    feature: the pipeline no longer has a judge because none of these helped, see evals/report.md).
 
     Prints how the judge alone treats good / real-bad / synthetic-bad pairs, and the combined
     result with the deterministic verifier (a pair must pass both). Costs one LLM call per pair.
@@ -142,13 +183,19 @@ def score_judge(model_key, pairs, chunks, n_good, n_syn, seed=11):
         client = LLMClient(f"http://127.0.0.1:{PORT}/v1", timeout=240, prompts=get_prompt_set())
         for i, p in enumerate(sample, 1):
             quote = verify.locate_quote(p["quote"], chunks[p["chunk_index"]]) or p["quote"]
-            verdict = client.judge_pair(p["question"], p["answer"], quote)
+            verdict = _judge(client, p["question"], p["answer"], quote)
             det_ok, _ = det(p, chunks[p["chunk_index"]])
             rows.append((p, verdict, det_ok))
             if i % 20 == 0:
                 print(f"  judged {i}/{len(sample)}", flush=True)
     secs = time.time() - started
     calls = len(rows)
+    saved = RESULTS.parent / "judges" / f"llm__{model_key}.json"
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text(json.dumps({"model": model_key, "seconds": round(secs, 1), "pairs": {
+        p["id"]: {"label": p["label"], "kind": p.get("kind", ""), "synthetic": bool(p.get("synthetic")),
+                  "question": p["question"], "answer": p["answer"], "verdict": v, "deterministic_ok": det_ok}
+        for p, v, det_ok in rows}}, indent=1))
 
     def passes(v):  # an unparsable reply leaves the pair as the deterministic checks judged it
         return True if v is None else (v["answers_question"] and v["supported"])
@@ -164,6 +211,13 @@ def score_judge(model_key, pairs, chunks, n_good, n_syn, seed=11):
     for name, sel in groups.items():
         rs = [r for r in rows if sel(r)]
         print(f"  {name:16}{rate(rs, lambda r: passes(r[1])):>15}{rate(rs, lambda r: r[2]):>13}{rate(rs, lambda r: passes(r[1]) and r[2]):>13}")
+    print("  by verdict field (accepts):")
+    for field in ("answers_question", "supported"):
+        cells = []
+        for name, sel in groups.items():
+            rs = [r for r in rows if sel(r) and r[1] is not None]
+            cells.append(f"{name} {sum(r[1][field] for r in rs)}/{len(rs)}")
+        print(f"    {field:17}" + "   ".join(cells))
     for p, v, det_ok in rows:
         if p["label"] == "bad" and not p.get("synthetic") and passes(v) and det_ok:
             print(f"    STILL ACCEPTED [{p['kind']}] {p['question'][:70]} -> {p['answer'][:60]}")

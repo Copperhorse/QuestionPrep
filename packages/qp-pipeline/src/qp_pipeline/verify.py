@@ -17,9 +17,12 @@ The checks run cheapest first and every rejection carries a reason that ends up 
   evals/report.md), so NLI is not used as a gate.
 
 These are cheap checks of provenance and support. They cannot tell whether a grounded answer
-really answers the question ("what is the purpose of X?" answered with a description of X);
-that is what the optional LLM judge (`QP_VERIFY_LLM=1`, see Enricher.LLMClient.judge_pair) is for.
-Thresholds were tuned on evals/corpus/gold_qa.json with evals/eval_verifier.py.
+really answers the question ("what is the purpose of X?" answered with a description of X, or a
+circular "because it is defined that way"); on the gold set that is about 1 accepted pair in 50.
+Judges were tried for it and did not help: LFM2.5 accepted every pair; Sharp-MiniCPM5 rejected 43%
+of good pairs for "not supported" and its "answers the question" verdict caught none of the pairs the
+checks above let through; HHEM-2.1-Open and an extractive QA model added almost nothing (see
+evals/report.md). Thresholds were tuned on evals/corpus/gold_qa.json with evals/eval_verifier.py.
 """
 
 import re

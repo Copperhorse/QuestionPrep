@@ -115,25 +115,6 @@ def test_off_topic_answer_is_rejected_by_the_similarity_helper():
     assert not v.ok and "follow from the quote" in v.reason
 
 
-# ------------------------------------------------------------------------- the LLM judge
-
-
-def test_judge_reads_the_verdict_from_the_text_even_with_stray_braces():
-    class Fake(LLMClient):
-        def _chat(self, sys_prompt, user_prompt, answer_tokens):
-            return '```json {"answers_question": false, "unsupported": [], "supported": true} } ```'
-
-    assert Fake("http://localhost:1/v1").judge_pair("q", "a", "quote") == {"answers_question": False, "supported": True}
-
-
-def test_judge_returns_none_when_the_reply_has_no_verdict():
-    class Fake(LLMClient):
-        def _chat(self, sys_prompt, user_prompt, answer_tokens):
-            return "I cannot tell."
-
-    assert Fake("http://localhost:1/v1").judge_pair("q", "a", "quote") is None
-
-
 # --------------------------------------------------------------------- EnrichmentManager
 
 
@@ -148,14 +129,11 @@ class Verdicts:
         return self.ok, self.reason
 
 
-def _run(db, *, verifier=None, validator=None, verify_llm=False, judge=None):
+def _run(db, *, verifier=None, validator=None):
     fid = seed_file(db, questions=())
     with StubLLM() as stub:
         llm = LLMClient(stub.url, timeout=5, max_retries=0)
-        if judge is not None:
-            llm.judge_pair = judge
-        mgr = EnrichmentManager(db_path=db.db_path, llm=llm, validator=validator or Verdicts(), verifier=verifier,
-                                verify_llm=verify_llm)
+        mgr = EnrichmentManager(db_path=db.db_path, llm=llm, validator=validator or Verdicts(), verifier=verifier)
         mgr.enrich_single_file(fid)
     return fid
 
@@ -174,30 +152,3 @@ def test_the_stored_quote_is_the_verbatim_chunk_text(db, monkeypatch):
     fid = _run(db, verifier=checker)
     assert checker.calls and checker.calls[0][2] == "VERBATIM CHUNK TEXT"
     assert [q["source_quote"] for q in db.get_questions_for_file(fid)] == ["VERBATIM CHUNK TEXT"]
-
-
-def test_judge_can_reject_a_pair_and_is_off_by_default(db):
-    judge = lambda q, a, quote: {"answers_question": False, "supported": True}
-    fid = _run(db, verifier=Verdicts(), verify_llm=True, judge=judge)
-    assert [r["reason"] for r in db.get_rejections_for_file(fid)] == ["LLM judge: answer does not answer the question"]
-    assert db.get_questions_for_file(fid) == []
-
-
-def test_judge_is_not_called_unless_enabled(db):
-    def judge(q, a, quote):
-        raise AssertionError("judge must not run")
-
-    fid = _run(db, verifier=Verdicts(), verify_llm=False, judge=judge)
-    assert len(db.get_questions_for_file(fid)) == 1
-
-
-def test_an_unparsable_judge_reply_leaves_the_pair_accepted(db):
-    fid = _run(db, verifier=Verdicts(), verify_llm=True, judge=lambda q, a, quote: None)
-    assert len(db.get_questions_for_file(fid)) == 1
-
-
-def test_env_var_enables_the_judge(monkeypatch, db):
-    monkeypatch.setenv("QP_VERIFY_LLM", "1")
-    assert EnrichmentManager(db_path=db.db_path, llm=LLMClient("http://localhost:1/v1"), validator=Verdicts()).verify_llm
-    monkeypatch.delenv("QP_VERIFY_LLM")
-    assert not EnrichmentManager(db_path=db.db_path, llm=LLMClient("http://localhost:1/v1"), validator=Verdicts()).verify_llm
