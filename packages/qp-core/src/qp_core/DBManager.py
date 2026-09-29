@@ -492,6 +492,24 @@ class DBManager:
             )
             return []
 
+    def list_session_summaries(self, user_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """A user's stored sessions, newest first, without the (large) per-question history."""
+        sql = """
+            SELECT session_id, start_time, end_time, questions_attempted,
+                   average_score, final_difficulty
+            FROM session_results
+            WHERE user_id = ?
+            ORDER BY end_time DESC
+            LIMIT ?
+        """
+        try:
+            with self._connection() as con:
+                rows = con.execute(sql, (user_id, limit)).fetchall()
+            return [dict(r) for r in rows]
+        except Exception as e:
+            self.logger.error(f"Failed to list sessions for user {user_id}: {e}")
+            return []
+
     def get_questions_for_user(self, user_id: str) -> List[Dict[str, Any]]:
         sql = """
             SELECT

@@ -13,6 +13,7 @@ import threading
 import uuid
 from collections import defaultdict  # You can move this import to the top of the file
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum, auto
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -178,6 +179,11 @@ class TurnResult:
     feedback: str
     grader: str = "lexical"
     nli: Optional[NLIResult] = None  # None when CE wasn't run
+    # Filled in by LogicEngine.analyze_response / InterviewSession.evaluate_turn so a finished
+    # session can be stored and shown later without the question bank.
+    question_text: str = ""
+    reference_answer: str = ""
+    timestamp: str = ""
 
 
 @dataclass
@@ -664,6 +670,8 @@ class LogicEngine:
             feedback=feedback,
             grader=grader_used,
             nli=nli_result,
+            question_text=q.text,
+            reference_answer=q.answer,
         )
 
     @staticmethod
@@ -753,6 +761,8 @@ class InterviewSession:
     ):
         self.session_id = session_id
         self.user_id = user_id
+        self.file_id = file_id
+        self.start_time = datetime.now(timezone.utc).isoformat()
         # Pass file_id to the LogicEngine
         self.logic = LogicEngine(db_path or DB_PATH, user_id, file_id)
         self.ctx = InterviewContext()
@@ -778,6 +788,7 @@ class InterviewSession:
             return {"error": "No active question."}
 
         result = self.logic.analyze_response(q, user_text)
+        result.timestamp = datetime.now(timezone.utc).isoformat()
         self.ctx.history.append(result)
 
         alpha = 0.3

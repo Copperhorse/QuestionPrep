@@ -6,6 +6,7 @@ ds"""
 
 import asyncio
 import hashlib
+import json
 import logging
 import mimetypes
 import os
@@ -16,6 +17,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Dict, List, Optional, Set, Tuple
 
@@ -200,25 +202,30 @@ def get_tts() -> TextToSpeech:
 # ==========================================
 
 
+async def _prune_expired_sessions() -> int:
+    now = time.time()
+    expired = [
+        sid
+        for sid, last in list(_session_last_active.items())
+        if now - last > SESSION_TTL_SECONDS
+    ]
+    for sid in expired:
+        session = active_sessions.pop(sid, None)
+        if session is not None:
+            await run_in_threadpool(_persist_session, session)  # keep the results
+        _session_last_active.pop(sid, None)
+        _session_locks.pop(sid, None)
+        logger.info(f"Pruned expired session {sid[:8]}")
+        await broadcast(f"[WARNING] sessions: ■ Session {sid[:8]} pruned (TTL expired)")
+    if expired:
+        logger.info(f"Pruned {len(expired)} expired session(s).")
+    return len(expired)
+
+
 async def _session_pruner():
     while True:
         await asyncio.sleep(300)  # check every 5 minutes
-        now = time.time()
-        expired = [
-            sid
-            for sid, last in list(_session_last_active.items())
-            if now - last > SESSION_TTL_SECONDS
-        ]
-        for sid in expired:
-            active_sessions.pop(sid, None)
-            _session_last_active.pop(sid, None)
-            _session_locks.pop(sid, None)
-            logger.info(f"Pruned expired session {sid[:8]}")
-            await broadcast(
-                f"[WARNING] sessions: ■ Session {sid[:8]} pruned (TTL expired)"
-            )
-        if expired:
-            logger.info(f"Pruned {len(expired)} expired session(s).")
+        await _prune_expired_sessions()
 
 
 # ==========================================
@@ -467,6 +474,78 @@ def _get_owned_session(session_id: str, user_id: str) -> InterviewSession:
     if not session or session.user_id != user_id:
         raise HTTPException(404, "Session not found or expired")
     return session
+
+
+# ==========================================
+# INTERVIEW RESULT PERSISTENCE
+# ==========================================
+
+HISTORY_FORMAT_VERSION = 1
+
+
+def _session_record(session: InterviewSession) -> Dict:
+    """Everything worth keeping about a session, in the shape session_results stores."""
+    history = session.ctx.history
+    average = sum(r.similarity for r in history) / len(history) if history else 0.0
+    return {
+        "session_id": session.session_id,
+        "user_id": session.user_id,
+        "start_time": session.start_time,
+        "end_time": datetime.now(timezone.utc).isoformat(),
+        "questions_attempted": len(history),
+        "average_score": average,
+        "final_difficulty": session.ctx.difficulty_label,
+        "history_json": json.dumps(
+            {
+                "v": HISTORY_FORMAT_VERSION,
+                "file_id": session.file_id,
+                "questions": [
+                    {
+                        "question_id": r.question_id,
+                        "question_text": r.question_text,
+                        "user_answer": r.user_text,
+                        "reference_answer": r.reference_answer,
+                        "similarity": r.similarity,
+                        "confidence": r.confidence,
+                        "feedback": r.feedback,
+                        "timestamp": r.timestamp,
+                    }
+                    for r in history
+                ],
+            }
+        ),
+    }
+
+
+def _persist_session(session: InterviewSession) -> bool:
+    """Upsert the session's results. Sessions with no answers are not worth storing."""
+    if not session.ctx.history:
+        return False
+    try:
+        return db.save_session_result(**_session_record(session))
+    except Exception as e:
+        logger.warning(f"Could not save session {session.session_id[:8]}: {e}")
+        return False
+
+
+def _summary_from_record(record: Dict) -> Dict:
+    """The /summary response, built from a stored (or freshly built) session record."""
+    if "history" in record:  # as returned by DBManager.get_session_result
+        payload = record["history"]
+    else:
+        payload = json.loads(record["history_json"]) if record.get("history_json") else {}
+    if isinstance(payload, list):  # tolerate rows written without the v1 header
+        payload = {"questions": payload}
+    payload = payload or {}
+    return {
+        "session_id": record["session_id"],
+        "start_time": record.get("start_time"),
+        "end_time": record.get("end_time"),
+        "questions_attempted": record.get("questions_attempted", 0),
+        "average_similarity": round(record.get("average_score") or 0.0, 3),
+        "final_difficulty": record.get("final_difficulty"),
+        "detailed_history": payload.get("questions", []),
+    }
 
 
 # ==========================================
@@ -972,6 +1051,9 @@ async def evaluate_answer(req: EvaluateRequest, current_user: CurrentUser):
     lock = _session_locks.setdefault(req.session_id, asyncio.Lock())
     async with lock:
         result = await run_in_threadpool(session.evaluate_turn, req.user_answer)
+        # Saved after every answer (not only at the end) so results survive a restart and
+        # the "End session" button, which navigates away without calling DELETE.
+        await run_in_threadpool(_persist_session, session)
     _session_last_active[req.session_id] = time.time()
     return result
 
@@ -988,26 +1070,37 @@ async def get_session_status(session_id: str, current_user: CurrentUser):
     }
 
 
+@app.get("/api/interview/history")
+async def get_interview_history(current_user: CurrentUser):
+    """The caller's past sessions, newest first."""
+    rows = await run_in_threadpool(db.list_session_summaries, current_user)
+    return {
+        "sessions": [
+            {
+                "session_id": r["session_id"],
+                "start_time": r["start_time"],
+                "end_time": r["end_time"],
+                "questions_attempted": r["questions_attempted"],
+                "average_similarity": round(r["average_score"] or 0.0, 3),
+                "final_difficulty": r["final_difficulty"],
+            }
+            for r in rows
+        ]
+    }
+
+
 @app.get("/api/interview/{session_id}/summary")
 async def get_summary(session_id: str, current_user: CurrentUser):
-    session = _get_owned_session(session_id, current_user)
+    session = active_sessions.get(session_id)
+    if session is not None:
+        session = _get_owned_session(session_id, current_user)
+        return _summary_from_record(_session_record(session))
 
-    history = session.ctx.history
-    avg_score = sum(r.similarity for r in history) / len(history) if history else 0.0
-    return {
-        "questions_attempted": len(history),
-        "average_similarity": round(avg_score, 3),
-        "final_difficulty": session.ctx.difficulty_label,
-        "detailed_history": [
-            {
-                "question_id": r.question_id,
-                "similarity": r.similarity,
-                "confidence": r.confidence,
-                "feedback": r.feedback,
-            }
-            for r in history
-        ],
-    }
+    # Not in memory (expired, ended, or the server restarted): use the stored copy.
+    stored = await run_in_threadpool(db.get_session_result, session_id)
+    if not stored or stored.get("user_id") != current_user:
+        raise HTTPException(status_code=404, detail="Session not found or expired")
+    return _summary_from_record(stored)
 
 
 @app.delete("/api/interview/{session_id}")
@@ -1016,6 +1109,8 @@ async def end_session(session_id: str, current_user: CurrentUser):
     session = active_sessions.get(session_id)
     if session is not None and session.user_id != current_user:
         raise HTTPException(status_code=404, detail="Session not found or expired")
+    if session is not None:
+        await run_in_threadpool(_persist_session, session)
 
     active_sessions.pop(session_id, None)
     _session_last_active.pop(session_id, None)
