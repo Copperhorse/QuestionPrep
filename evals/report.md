@@ -216,6 +216,41 @@ removes **0 of 5** real bad pairs and flags **0 of 3** held-out pairs, with the 
 first removes one real bad pair after 5 good pairs are lost. With the quote as premise it scores the real bad pairs
 *higher* than the good ones (AUROC 0.34). So there is no NLI gate in the prose path, and none was added.
 
+**On the game-loop test cases** (`scoring_cases.py`, `eval_verifier_cases.py`; 34 cases in 5 domains, the cases that
+tested the interview scorer, formerly `test_game_loop.py`). Each has a reference paragraph and a user answer of a known
+kind. Here the reference is the source, the question is "Explain <domain>.", and the verifier is run unchanged:
+
+| Kind | Should | n | Old checks accept | New verifier accepts |
+|---|---|---|---|---|
+| paraphrase | accept | 5 | 3 | 1 |
+| terminology (different words, same meaning) | accept | 1 | 0 | 0 |
+| verbatim | accept | 1 | 1 | 1 |
+| contradiction | reject | 5 | 0 | 0 |
+| unrelated | reject | 5 | 0 | 0 |
+| hallucinated | reject | 1 | 0 | 0 |
+| critical error (one word changed) | reject | 1 | 0 | 1 |
+| detailed (adds true facts not in the source) | not scored | 5 | 0 | 0 |
+| vague / cutoff | not scored | 10 | 10 | 9 |
+
+So on long free-text answers the new verifier is *worse* than the old chain: it accepts 2 of the 7 answers that should
+pass (old: 4) and 1 of the 12 that should fail (old: 0). Reading the cases:
+- It rejects meaning-preserving rewrites because its support check is lexical. "Two hosts" and "three distinct
+  subspaces" are true but the number is not literally in the source; a paraphrase that swaps most verbs fails the
+  unfamiliar-words check; and the technical-term check fires on inflected common verbs ("calculates", "dictates",
+  "stabilizes" are split into pieces by the embedding tokenizer). This costs yield, not correctness.
+- It cannot see a one-word semantic change. The critical-error case says the weights are *added to* the Value matrix
+  instead of *multiplied by* it; every word is in the source, so it passes. The old chain rejected it (NLI contradiction
+  0.85), the only case in this suite where NLI helped, and only when the whole reference is the premise: with a
+  one-sentence quote the old chain accepts it too. The synthetic negatives in the gold set changed numbers and terms but
+  never a verb or operator, so the gold set did not measure this.
+- Both reject all 5 "detailed" answers (extra facts, numbers such as 150 and 300 ms that are not in the reference), which
+  is right for a generated reference answer.
+- The choice of quote barely matters to the new verifier (2 of 7 either way), because support is judged against the
+  whole source; it matters a lot to the old chain (4 of 7 falls to 1 of 7 with a one-sentence quote).
+
+What this means: the verifier is built for the short extractive answers the prompts ask for (the gold set and the
+held-out runs). It is not a paraphrase-tolerant grader, and a swapped verb passes. Nothing was changed in response.
+
 MiniCheck itself was not run here. `convaiinnovations/laya-typed-decisions` was considered and rejected: its model
 card says it is a classifier for four synthetic decision workflows and "cannot assess factuality/entailment".
 
