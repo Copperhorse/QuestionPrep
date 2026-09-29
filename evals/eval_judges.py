@@ -32,7 +32,7 @@ OUT = HERE / "results" / "judges"
 os.environ.setdefault("TQDM_DISABLE", "1")
 
 HHEM_REVISION = "8e4a2e6e96c708cc76c2344f7e4757df2515292c"  # vectara/hallucination_evaluation_model, reviewed
-MODELS = ["hhem", "minicheck-roberta-large", "minicheck-deberta-v3-large", "minicheck-flan-t5-large", "qa-squad2"]
+MODELS = ["hhem", "minicheck-roberta-large", "minicheck-deberta-v3-large", "minicheck-flan-t5-large", "qa-squad2", "nli-xsmall"]
 MAX_FALSE_REJECT = 0.03
 
 
@@ -77,6 +77,22 @@ def score_minicheck(name, premises, claims):
     return [float(p) for p in probs]
 
 
+def score_nli(premises, claims):
+    """1 - P(contradiction) from the NLI cross-encoder the old validator used (label order:
+    contradiction, entailment, neutral). Testing a contradiction-only veto: a low score means the source
+    contradicts the answer; "neutral" is deliberately not penalised."""
+    import numpy as np
+    from qp_core import models
+
+    model = models.get_cross_encoder("cross-encoder/nli-deberta-v3-xsmall")
+    scores = []
+    for i in range(0, len(premises), 16):
+        logits = np.array(model.predict(list(zip(premises[i : i + 16], claims[i : i + 16]))), dtype=np.float64)
+        e = np.exp(logits - logits.max(axis=1, keepdims=True))
+        scores += [float(1 - p[0]) for p in e / e.sum(axis=1, keepdims=True)]
+    return scores
+
+
 def score_qa_span(premises, questions, answers):
     """Does the answer contain what an extractive QA model picks as the answer to the question?
 
@@ -109,6 +125,8 @@ def cmd_score(args):
     started = time.time()
     if args.model == "qa-squad2":
         scores = score_qa_span(premises, [p["question"] for p in pairs], [p["answer"] for p in pairs])
+    elif args.model == "nli-xsmall":
+        scores = score_nli(premises, claims)
     elif args.model == "hhem":
         scores = score_hhem(premises, claims)
     else:

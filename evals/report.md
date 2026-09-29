@@ -207,6 +207,15 @@ short extractive answers against one quote):
 | HHEM-2.1-Open | 110M | 67.1 claim-wise / 65.8 summary-wise on Vectara's suite (no LLM-AggreFact figure found) | [Vectara 2025](https://arxiv.org/abs/2505.04847), [model card](https://huggingface.co/vectara/hallucination_evaluation_model) |
 | GPT-4, zero-shot | n/a | 75.3 on LLM-AggreFact | MiniCheck paper |
 
+**NLI as a contradiction-only veto.** The old NLI gate was dropped for rejecting correct answers as "neutral", but
+its contradiction verdict on its own was never tested, so it was, with the same cross-encoder
+(`cross-encoder/nli-deberta-v3-xsmall`, score = 1 − P(contradiction)). Decision rule, fixed beforehand: keep it only
+if it vetoes at most 2 of the 242 good pairs the new checks accept and removes at least 2 of the 5 real bad pairs
+they accept, or at least 1 of the 3 wrong or weak pairs in the held-out LFM run. Result: at 0–2 good pairs vetoed it
+removes **0 of 5** real bad pairs and flags **0 of 3** held-out pairs, with the chunk or the quote as the premise; it
+first removes one real bad pair after 5 good pairs are lost. With the quote as premise it scores the real bad pairs
+*higher* than the good ones (AUROC 0.34). So there is no NLI gate in the prose path, and none was added.
+
 MiniCheck itself was not run here. `convaiinnovations/laya-typed-decisions` was considered and rejected: its model
 card says it is a classifier for four synthetic decision workflows and "cannot assess factuality/entailment".
 
