@@ -19,7 +19,7 @@ from openai import OpenAI
 from rapidfuzz import fuzz
 from rich.console import Console
 from rich.logging import RichHandler
-from sentence_transformers import CrossEncoder, SentenceTransformer, util
+from sentence_transformers import util
 
 # ---------------- ROBUST PROJECT ROOT DETECTION ----------------
 _env_root = os.environ.get("RAG_PROJECT_ROOT")
@@ -37,8 +37,8 @@ CHROMA_DIR = str(project_root / "data" / "chroma_store")
 Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
 Path(CHROMA_DIR).mkdir(parents=True, exist_ok=True)
 
+from qp_core import models
 from qp_core.DBManager import DBManager
-from qp_core.device import get_device
 
 # ---------------- CONFIG ----------------
 LLAMA_API_URL = os.environ.get(
@@ -138,11 +138,9 @@ class AnswerValidator:
         bi_model_name: str = "BAAI/bge-small-en-v1.5",
         ce_model_name: str = "cross-encoder/nli-deberta-v3-xsmall",
     ):
-        logger.info(f"Loading Validator Bi-Encoder: {bi_model_name}...")
-        self.bi_encoder = SentenceTransformer(bi_model_name, device=get_device())
-
-        logger.info(f"Loading Validator Cross-Encoder (NLI): {ce_model_name}...")
-        self.cross_encoder = CrossEncoder(ce_model_name, device=get_device())
+        # Shared, process-wide instances (see qp_core.models); no per-run reload.
+        self.bi_encoder = models.get_bi_encoder(bi_model_name)
+        self.cross_encoder = models.get_cross_encoder(ce_model_name)
 
     def validate(
         self, question: str, answer: str, chunk: str, source_quote: str

@@ -91,7 +91,8 @@ def test_public_routes_stay_public(client):
 
 def test_status_does_not_leak_user_data(client):
     body = client.get("/api/status").json()
-    assert set(body) == {"llm_server_running", "active_enrichments", "sessions_with_asr", "active_sessions"}
+    assert set(body) == {"llm_server_running", "active_enrichments", "sessions_with_asr", "active_sessions", "models"}
+    assert set(body["models"]) == {"device", "loaded"}  # no paths, ids or user data
 
 
 # --------------------------------------------------------------- signup / login

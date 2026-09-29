@@ -14,12 +14,12 @@ project_root = current_file.parents[4]
 if str(project_root) not in sys.path:
     sys.path.append(str(project_root))
 
+from qp_core import models
 from qp_core.DBManager import DBManager
 from qp_core.IDGenerator import IDGenerator
 from qp_core.SimHashHandler import SimHashHandler
 
 from qp_pipeline.ChunkEvaluator import ChunkEvaluator
-from qp_pipeline.docling_ocr import PDFDocumentConverter
 from qp_pipeline.MarkdownChunker import ChunkConfig, MarkdownChunker
 
 logging.basicConfig(level=logging.INFO)
@@ -137,7 +137,7 @@ def batch_process(db_path=None):
     files = list(p.glob("*.pdf"))
     print(f"\n📂 Found {len(files)} PDF files in {dir_path}")
 
-    converter = PDFDocumentConverter()
+    converter = models.get_docling_converter()
     chunk_config = ChunkConfig(max_chunk_tokens=1000, merge_short_chunks=True)
     chunker = MarkdownChunker(chunk_config)
     evaluator = ChunkEvaluator()
@@ -183,7 +183,7 @@ if __name__ == "__main__":
     mode = input("\nSelect mode:\n 1. Single file\n 2. Batch processing\nChoice: ")
 
     if mode == "1":
-        converter = PDFDocumentConverter()
+        converter = models.get_docling_converter()
         chunker = MarkdownChunker(ChunkConfig(max_chunk_tokens=1000))
         evaluator = ChunkEvaluator()
         id_generator = IDGenerator()

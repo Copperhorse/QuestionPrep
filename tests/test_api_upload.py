@@ -33,7 +33,7 @@ class StubConverter:
 @pytest.fixture
 def upload(app_env, client, monkeypatch):
     """upload(headers, body, name) -> response. Also captures SSE-style emit() lines."""
-    monkeypatch.setattr(app_env, "PDFDocumentConverter", StubConverter)
+    monkeypatch.setattr(app_env.models, "get_docling_converter", lambda: StubConverter())
     lines = []
     monkeypatch.setattr(app_env, "emit", lines.append)
 
@@ -159,7 +159,7 @@ def test_the_in_flight_marker_is_cleared_even_when_ingestion_fails(app_env, user
         def process_document(self, path):
             raise RuntimeError("docling exploded")
 
-    monkeypatch.setattr(app_env, "PDFDocumentConverter", Boom)
+    monkeypatch.setattr(app_env.models, "get_docling_converter", lambda: Boom())
     uid, headers = users.create("alice")
     assert upload(headers, pdf(BIO)).status_code == 200
     assert app_env._ingesting == set()

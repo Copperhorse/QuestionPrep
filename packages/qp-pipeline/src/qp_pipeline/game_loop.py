@@ -9,7 +9,6 @@ import logging
 import os
 import random
 import sys
-import threading
 import uuid
 from collections import defaultdict  # You can move this import to the top of the file
 from dataclasses import dataclass, field
@@ -26,8 +25,8 @@ project_root = current_file.parents[4]
 if str(project_root) not in sys.path:
     sys.path.append(str(project_root))
 
+from qp_core import models
 from qp_core.DBManager import DBManager
-from qp_core.device import get_device
 
 try:
     from sentence_transformers import CrossEncoder, SentenceTransformer
@@ -231,10 +230,7 @@ class ChromaVerifier:
         if not BGE_AVAILABLE:
             return None
         if self._model is None:
-            try:
-                self._model = SentenceTransformer(BGE_MODEL, device=get_device(), local_files_only=True)
-            except Exception:
-                self._model = SentenceTransformer(BGE_MODEL, device=get_device())
+            self._model = models.get_bi_encoder(BGE_MODEL)
         return self._model
 
     def query(self, text: str, n: int = 3) -> List[Dict]:
@@ -288,107 +284,46 @@ class LogicEngine:
     (i.e., all concurrent interview sessions) so each model is only loaded once.
     """
 
-    # ── Bi-encoder (stage 2) ──────────────────────────────────────────────────
-    _bi_encoder: Optional[SentenceTransformer] = None
-    _bi_lock = threading.Lock()
-    _bi_loaded = False
-
-    # ── Cross-encoder NLI (stage 3) ───────────────────────────────────────────
-    _ce_model: Optional[CrossEncoder] = None
-    _ce_lock = threading.Lock()
-    _ce_loaded = False
-    _ce_skipped = False  # True if download was interrupted or failed
+    # The models themselves live in qp_core.models and are shared with the enrichment validator
+    # and the vector indexer; this class only keeps the "cross-encoder is optional" flag.
+    _ce_skipped = False  # True if the NLI model failed to load (bi-encoder-only scoring)
 
     @classmethod
     def _get_bi_encoder(cls) -> Optional[SentenceTransformer]:
-        """
-        Lazy-load BGE exactly once, thread-safely.
-
-        _bi_loaded is only set True when the model is fully loaded.
-        If interrupted (Ctrl+C) or download fails, it stays False so the
-        next call retries rather than returning a None model silently.
-        """
-        if not cls._bi_loaded:
-            with cls._bi_lock:
-                if not cls._bi_loaded:
-                    if BGE_AVAILABLE:
-                        try:
-                            logger.info(f"Loading bi-encoder: {BGE_MODEL}")
-
-                            try:
-                                cls._bi_encoder = SentenceTransformer(
-                                    BGE_MODEL, device=get_device(), local_files_only=True
-                                )
-                            except Exception:
-                                logger.info(
-                                    "Bi-encoder not fully cached — downloading…"
-                                )
-                                cls._bi_encoder = SentenceTransformer(BGE_MODEL, device=get_device())
-                            cls._bi_loaded = True  # only mark loaded on success
-                        except KeyboardInterrupt:
-                            logger.warning("Bi-encoder download interrupted by user.")
-                            raise  # let it propagate — user wants to quit
-                        except Exception as e:
-                            logger.error(f"Failed to load bi-encoder: {e}")
-                            # _bi_loaded stays False — next call will retry
-                    else:
-                        cls._bi_loaded = True  # BGE not available, don't retry
-        return cls._bi_encoder
+        """Shared BGE bi-encoder, or None when it cannot be loaded (retried on the next call)."""
+        if not BGE_AVAILABLE:
+            return None
+        try:
+            return models.get_bi_encoder(BGE_MODEL)
+        except KeyboardInterrupt:
+            logger.warning("Bi-encoder download interrupted by user.")
+            raise  # the user wants to quit
+        except Exception as e:
+            logger.error(f"Failed to load bi-encoder: {e}")
+            return None
 
     @classmethod
     def _get_ce_model(cls) -> Optional[CrossEncoder]:
         """
-        Lazy-load the NLI cross-encoder exactly once, thread-safely.
-
-        The CE is optional — if its download is interrupted (Ctrl+C) or fails,
-        we degrade gracefully to bi-encoder-only scoring rather than crashing.
-
-        _ce_loaded is only set True when the model is fully loaded OR when the
-        user has explicitly skipped it. It stays False on failure/interruption
-        so the next call could retry (e.g. if the user re-runs the script).
-
-        _ce_skipped is set True on interruption so the session knows to report
-        "bi-encoder only" in the banner rather than silently showing no NLI data.
+        Shared NLI cross-encoder. It is optional: if loading fails or is interrupted we degrade
+        to bi-encoder-only scoring and stop retrying (`_ce_skipped`), so the session can report
+        "bi-encoder only" instead of silently showing no NLI data.
         """
-        if not cls._ce_loaded and not cls._ce_skipped:
-            with cls._ce_lock:
-                if not cls._ce_loaded and not cls._ce_skipped:
-                    if BGE_AVAILABLE:
-                        try:
-                            logger.info(f"Loading cross-encoder: {CE_NLI_MODEL}")
-                            # Same try-local-first pattern: avoids the network HEAD
-                            # check when cached, falls back to download if the cache
-                            # is partial (interrupted previous download).
-                            try:
-                                cls._ce_model = CrossEncoder(
-                                    CE_NLI_MODEL, device=get_device(), local_files_only=True
-                                )
-                            except Exception:
-                                logger.info(
-                                    "Cross-encoder not fully cached — downloading…"
-                                )
-                                cls._ce_model = CrossEncoder(CE_NLI_MODEL, device=get_device())
-                            cls._ce_loaded = True  # only mark loaded on success
-                        except KeyboardInterrupt:
-                            # User pressed Ctrl+C during download.
-                            # Don't crash — degrade to bi-encoder-only and continue.
-                            cls._ce_skipped = True
-                            cls._ce_model = None
-                            logger.warning(
-                                "Cross-encoder download interrupted. "
-                                "Continuing with bi-encoder scoring only."
-                            )
-                            # Do NOT re-raise — the session should continue
-                        except Exception as e:
-                            cls._ce_skipped = True
-                            cls._ce_model = None
-                            logger.error(
-                                f"Cross-encoder failed to load: {e}  "
-                                "Continuing with bi-encoder scoring only."
-                            )
-                    else:
-                        cls._ce_loaded = True
-        return cls._ce_model
+        if cls._ce_skipped or not BGE_AVAILABLE:
+            return None
+        try:
+            return models.get_cross_encoder(CE_NLI_MODEL)
+        except KeyboardInterrupt:
+            cls._ce_skipped = True
+            logger.warning(
+                "Cross-encoder download interrupted. Continuing with bi-encoder scoring only."
+            )
+        except Exception as e:
+            cls._ce_skipped = True
+            logger.error(
+                f"Cross-encoder failed to load: {e}  Continuing with bi-encoder scoring only."
+            )
+        return None
 
     def __init__(self, db_path, user_id: str, file_id: Optional[str] = None):
         self.db = DBManager(db_path)

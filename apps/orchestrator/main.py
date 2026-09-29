@@ -49,13 +49,13 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 # ---------------- INTERNAL IMPORTS ----------------
+from qp_core import models
 from qp_core.auth import create_token, load_secret, verify_token
 from qp_core.DBManager import DBManager
 from qp_core.device import get_device
 from qp_core.IDGenerator import IDGenerator
 from qp_core.SimHashHandler import SimHashHandler
 from qp_pipeline.ChunkEvaluator import ChunkEvaluator
-from qp_pipeline.docling_ocr import PDFDocumentConverter
 from qp_pipeline.Embedder import VectorIndexer
 from qp_pipeline.Enricher import EnrichmentManager
 from qp_pipeline.game_loop import InterviewSession
@@ -361,6 +361,8 @@ async def lifespan(app: FastAPI):
     global _main_loop
     _main_loop = asyncio.get_running_loop()
     logger.info(f"Torch models will run on: {get_device()}")
+    if models.preload_enabled():
+        models.preload_in_background()  # QP_PRELOAD=1: warm bge / NLI / Docling off the request path
     asyncio.create_task(_session_pruner())
     await run_in_threadpool(_retry_pending_deletions)
     await broadcast("[INFO] orchestrator: ✓ QuestionPrep API started")
@@ -608,7 +610,7 @@ def run_ingestion_task(temp_path: Path, user_id: str, sha256: Optional[str] = No
     fname = temp_path.name.split("_", 1)[-1]
     emit(f"[INFO] ingest: ▶ Ingesting {fname} for user {user_id[:8]}…")
     try:
-        converter = PDFDocumentConverter()
+        converter = models.get_docling_converter()  # shared; built on first upload only
         chunker = MarkdownChunker(ChunkConfig(max_chunk_tokens=1000))
         evaluator = ChunkEvaluator()
         id_gen = IDGenerator()
@@ -1232,6 +1234,7 @@ async def get_system_status():
         "active_enrichments": _active_enrichments,
         "sessions_with_asr": 1 if _stt is not None else 0,
         "active_sessions": len(active_sessions),
+        "models": {"device": get_device(), "loaded": models.loaded_models()},
     }
 
 
