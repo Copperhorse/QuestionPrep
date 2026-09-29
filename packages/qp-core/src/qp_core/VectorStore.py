@@ -14,6 +14,8 @@ import chromadb
 # from chromadb.config import Settings
 from sentence_transformers import SentenceTransformer
 
+from qp_core.device import get_device
+
 logger = logging.getLogger("QAVectorStore")
 
 # ---------------- CONFIG ----------------
@@ -47,7 +49,7 @@ class QAVectorStore:
             self.model = embedding_model
         else:
             logger.info(f"Loading embedding model: {EMBED_MODEL_NAME}...")
-            self.model = SentenceTransformer(EMBED_MODEL_NAME)
+            self.model = SentenceTransformer(EMBED_MODEL_NAME, device=get_device())
 
     def _embed(self, text: str) -> List[float]:
         # Ensure we return a standard python list, not numpy array

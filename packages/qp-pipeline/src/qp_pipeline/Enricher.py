@@ -8,10 +8,10 @@ import logging
 import os
 import re
 import sys
-from collections import defaultdict, deque
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Set, Tuple
+from typing import Any, Deque, Dict, List, Set, Tuple
 
 import numpy as np
 from json_repair import repair_json
@@ -19,8 +19,6 @@ from openai import OpenAI
 from rapidfuzz import fuzz
 from rich.console import Console
 from rich.logging import RichHandler
-from rich.panel import Panel
-from rich.table import Table
 from sentence_transformers import CrossEncoder, SentenceTransformer, util
 
 # ---------------- ROBUST PROJECT ROOT DETECTION ----------------
@@ -39,14 +37,15 @@ CHROMA_DIR = str(project_root / "data" / "chroma_store")
 Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
 Path(CHROMA_DIR).mkdir(parents=True, exist_ok=True)
 
-try:
-    from qp_core.DBManager import DBManager
-except ImportError:
-    print("Import errors")
+from qp_core.DBManager import DBManager
+from qp_core.device import get_device
 
 # ---------------- CONFIG ----------------
-LLAMA_API_URL = "http://localhost:8080/v1"
-MODEL_NAME = "lfm-2.5-1.2b"
+LLAMA_API_URL = os.environ.get(
+    "LLAMA_API_URL",
+    f"http://{os.environ.get('LLAMA_HOST', 'localhost')}:{os.environ.get('LLAMA_PORT', '8080')}/v1",
+)
+MODEL_NAME = os.environ.get("LLAMA_MODEL_NAME", "lfm-2.5-1.2b")  # llama-server ignores it
 
 MAX_WORKERS = 1
 
@@ -140,10 +139,10 @@ class AnswerValidator:
         ce_model_name: str = "cross-encoder/nli-deberta-v3-xsmall",
     ):
         logger.info(f"Loading Validator Bi-Encoder: {bi_model_name}...")
-        self.bi_encoder = SentenceTransformer(bi_model_name)
+        self.bi_encoder = SentenceTransformer(bi_model_name, device=get_device())
 
         logger.info(f"Loading Validator Cross-Encoder (NLI): {ce_model_name}...")
-        self.cross_encoder = CrossEncoder(ce_model_name)
+        self.cross_encoder = CrossEncoder(ce_model_name, device=get_device())
 
     def validate(
         self, question: str, answer: str, chunk: str, source_quote: str
@@ -266,8 +265,8 @@ class LLMClient:
             result = _ensure_dict(repaired)
             if result:
                 return result
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"repair_json failed: {e}")
 
         logger.error(f"JSON Parse Error: unrecoverable | Raw: {text[:100]}...")
         return {}
@@ -571,6 +570,9 @@ class EnrichmentManager:
         )
         if not meta:
             if tokens < MIN_TOKENS_FOR_METADATA:
+                self.db.save_rejections(
+                    chunk_id, [{"reason": "Too short for metadata"}]
+                )
                 return True, ""
             self.db.save_rejections(
                 chunk_id, [{"reason": "Metadata generation failed"}]
@@ -676,7 +678,7 @@ class EnrichmentManager:
                                     "level": level,
                                     "question": question,
                                     "answer": answer,
-                                    "reason": f"Quote/answer mismatch",
+                                    "reason": "Quote/answer mismatch",
                                 }
                             )
                             continue
@@ -751,10 +753,12 @@ class EnrichmentManager:
                 history.append(summary)
 
     def run(self) -> None:
+        done: Set[str] = set()
         while True:
-            files = self.db.get_pending_files(limit=5)
+            files = self.db.get_pending_files(limit=5, exclude=list(done))
             if not files:
                 break
+            done.update(files)
             with ThreadPoolExecutor(MAX_WORKERS) as ex:
                 futures = {
                     ex.submit(self.enrich_single_file, fid): fid for fid in files

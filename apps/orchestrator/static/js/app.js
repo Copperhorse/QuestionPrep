@@ -4,6 +4,47 @@
 
 const API_BASE = "";
 
+// ---- auth-fetch shim: attach `Authorization: Bearer <token>` to same-origin API calls ----
+// Same snippet lives in auth-fetch.js; include that file in your base template and
+// delete these copies when convenient. The guard makes double-loading harmless.
+(function installAuthFetch() {
+  if (window.__qpAuthFetch) return;
+  window.__qpAuthFetch = true;
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async (input, init = {}) => {
+    const rawUrl = typeof input === "string" ? input : input.url;
+    let sameOrigin = false;
+    try {
+      sameOrigin = new URL(rawUrl, location.href).origin === location.origin;
+    } catch {
+      /* treat as cross-origin */
+    }
+    const isAuthEndpoint = /\/api\/auth\/(login|signup)(\?|$)/.test(rawUrl);
+
+    if (sameOrigin && !isAuthEndpoint) {
+      const token = localStorage.getItem("qp_token");
+      if (token) {
+        const headers = new Headers(
+          init.headers || (input instanceof Request ? input.headers : undefined),
+        );
+        if (!headers.has("Authorization"))
+          headers.set("Authorization", `Bearer ${token}`);
+        init = { ...init, headers };
+      }
+    }
+
+    const res = await nativeFetch(input, init);
+    if (res.status === 401 && sameOrigin && !isAuthEndpoint) {
+      localStorage.removeItem("qp_token");
+      localStorage.removeItem("qp_user_id");
+      localStorage.removeItem("qp_session_id");
+      if (!location.pathname.startsWith("/login")) location.href = "/login";
+    }
+    return res;
+  };
+})();
+
+
 let _knownFileIds = new Set();
 let _lastKnownFileCount = 0;
 const _inFlightGenerations = new Set();
@@ -58,11 +99,11 @@ function toast(message, type = "info", durationMs = 4500) {
 }
 
 function showModal(title, body, type = "info") {
-  toast(`<strong>${title}:</strong> ${body}`, type, 0);
+  toast(`<strong>${_escHtml(title)}:</strong> ${_escHtml(body)}`, type, 0);
 }
 
 function notify(title, body, type = "info") {
-  toast(`<strong>${title}:</strong> ${body}`, type);
+  toast(`<strong>${_escHtml(title)}:</strong> ${_escHtml(body)}`, type);
 }
 
 // ==========================================
@@ -209,7 +250,7 @@ async function deleteFile(fileId, fileName, btn) {
 
   try {
     const response = await fetch(
-      `${API_BASE}/api/files/${fileId}?user_id=${userId}`,
+      `${API_BASE}/api/files/${encodeURIComponent(fileId)}`,
       {
         method: "DELETE",
       },
@@ -251,7 +292,7 @@ async function fetchUserFiles() {
   filesGrid.innerHTML = `<p style="grid-column:1/-1;text-align:center;color:var(--ink-very-light);font-style:italic;">Loading your files\u2026</p>`;
 
   try {
-    const response = await fetch(`${API_BASE}/api/files?user_id=${userId}`);
+    const response = await fetch(`${API_BASE}/api/files`);
     const data = await response.json();
 
     if (!response.ok) {
@@ -293,16 +334,27 @@ async function fetchUserFiles() {
         <div class="file-card-title">${_escHtml(fileName)}</div>
         <div class="file-card-meta">Uploaded: ${uploaded}</div>
         <div class="file-card-actions">
-          <button class="btn btn-outline btn-sm" onclick="generateQuestions('${fileId}', this)">
+          <button class="btn btn-outline btn-sm" data-action="generate">
             ${icon("sparkles")} Generate Questions
           </button>
-          <a href="/interview" class="btn btn-primary btn-sm" style="justify-content:center;text-align:center;">
+          <a href="/interview?file_id=${encodeURIComponent(fileId)}" class="btn btn-primary btn-sm" style="justify-content:center;text-align:center;">
             ${icon("play")} Start Interview
           </a>
-          <button class="btn btn-danger btn-sm" onclick="deleteFile('${fileId}', '${_escHtml(fileName).replace(/'/g, "\\'")}', this)" style="margin-left:auto;">
+          <button class="btn btn-danger btn-sm" data-action="delete" style="margin-left:auto;">
             ${icon("x")} Delete
           </button>
         </div>`;
+
+      card
+        .querySelector('[data-action="generate"]')
+        .addEventListener("click", (e) =>
+          generateQuestions(fileId, e.currentTarget),
+        );
+      card
+        .querySelector('[data-action="delete"]')
+        .addEventListener("click", (e) =>
+          deleteFile(fileId, fileName, e.currentTarget),
+        );
 
       frag.appendChild(card);
     });
@@ -419,7 +471,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Action Logic
   document.getElementById("btn-logout")?.addEventListener("click", () => {
-    localStorage.clear();
+    ["qp_token", "qp_user_id", "qp_session_id", "qp_session_file"].forEach((k) =>
+      localStorage.removeItem(k),
+    );
     window.location.href = "/login";
   });
 
@@ -435,8 +489,12 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
           const res = await fetch(`/api/users/${userId}`, { method: "DELETE" });
           if (res.ok) {
-            localStorage.clear();
+            ["qp_token", "qp_user_id", "qp_session_id", "qp_session_file"].forEach(
+              (k) => localStorage.removeItem(k),
+            );
             window.location.href = "/login";
+          } else {
+            notify("Error", "Failed to delete account.", "error");
           }
         } catch (e) {
           notify("Error", "Failed to delete account", "error");
@@ -461,6 +519,8 @@ document.addEventListener("DOMContentLoaded", () => {
             notify("Success", "All files deleted.", "success");
             fetchUserFiles();
             if (drawer) drawer.classList.remove("drawer-open");
+          } else {
+            notify("Error", "Failed to delete files.", "error");
           }
         } catch (e) {
           notify("Error", "Failed to delete files", "error");
@@ -482,7 +542,10 @@ document.addEventListener("DOMContentLoaded", () => {
           });
           if (res.ok)
             notify("Success", "Email updated successfully.", "success");
-          else notify("Error", "Failed to update email.", "error");
+          else {
+            const err = await res.json().catch(() => ({}));
+            notify("Error", err.detail || "Failed to update email.", "error");
+          }
         } catch (e) {
           notify("Error", "Failed to reach server.", "error");
         }
@@ -517,13 +580,10 @@ async function uploadFile(file) {
   formData.append("file", file);
 
   try {
-    const response = await fetch(
-      `${API_BASE}/api/files/ingest?user_id=${userId}`,
-      {
-        method: "POST",
-        body: formData,
-      },
-    );
+    const response = await fetch(`${API_BASE}/api/files/ingest`, {
+      method: "POST",
+      body: formData,
+    });
     const data = await response.json();
     if (response.ok) {
       if (fileInput) fileInput.value = "";
@@ -589,7 +649,7 @@ async function pollForNewFile() {
   const interval = setInterval(async () => {
     attempts++;
     try {
-      const res = await fetch(`${API_BASE}/api/files?user_id=${userId}`);
+      const res = await fetch(`${API_BASE}/api/files`);
       const data = await res.json();
       const freshIds = new Set(
         (data.files ?? []).map((f) => f.file_id || f.id),

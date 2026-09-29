@@ -6,7 +6,6 @@ DBManager.py
 import hashlib
 import json
 import logging
-import os
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -14,7 +13,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
-from passlib.context import CryptContext
 
 from qp_core.IDGenerator import IDGenerator
 
@@ -23,7 +21,6 @@ class DBManager:
     def __init__(self, db_path: str = "data/rag_staging.db", log_level=logging.INFO):
         self.db_path = db_path
         self._id_gen = IDGenerator()
-        self._pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
         self.logger = logging.getLogger(self.__class__.__name__)
         self.logger.setLevel(log_level)
         if not self.logger.handlers:
@@ -755,16 +752,35 @@ class DBManager:
             self.logger.error(f"Metadata save failed: {e}")
             return False
 
-    def get_pending_files(self, limit: int = 10) -> List[str]:
-        sql = """
+    def get_pending_files(
+        self, limit: int = 10, exclude: Optional[List[str]] = None
+    ) -> List[str]:
+        """
+        Files that still have at least one usable chunk nobody has attempted yet.
+
+        A chunk counts as attempted once it has a question, an enrichment row,
+        or a rejection row. (Previously only questions counted, so any chunk that
+        produced no accepted question stayed "pending" forever.)
+        """
+        exclude = list(exclude or [])
+        not_in = ""
+        params: List[Any] = []
+        if exclude:
+            not_in = f"AND c.file_id NOT IN ({','.join('?' * len(exclude))})"
+            params.extend(exclude)
+        sql = f"""
             SELECT DISTINCT c.file_id
             FROM chunks c
-            LEFT JOIN chunk_questions q ON c.chunk_id = q.chunk_id
-            WHERE c.should_use = 1 AND q.question_id IS NULL
+            WHERE c.should_use = 1
+              {not_in}
+              AND NOT EXISTS (SELECT 1 FROM chunk_questions q WHERE q.chunk_id = c.chunk_id)
+              AND NOT EXISTS (SELECT 1 FROM chunk_enrichments e WHERE e.chunk_id = c.chunk_id)
+              AND NOT EXISTS (SELECT 1 FROM chunk_rejections r WHERE r.chunk_id = c.chunk_id)
             LIMIT ?
         """
+        params.append(limit)
         with self._connection() as con:
-            rows = con.execute(sql, (limit,)).fetchall()
+            rows = con.execute(sql, params).fetchall()
         return [r["file_id"] for r in rows]
 
     def get_chunks_for_file_ordered(self, file_id: str) -> List[Dict[str, Any]]:

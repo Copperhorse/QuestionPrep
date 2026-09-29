@@ -4,6 +4,7 @@ import pymupdf
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
+from docling.datamodel.pipeline_options import AcceleratorOptions, AcceleratorDevice
 
 
 class PDFDocumentConverter:
@@ -36,6 +37,11 @@ class PDFDocumentConverter:
         self.pipeline_options = PdfPipelineOptions()
         self.pipeline_options.do_formula_enrichment = enable_formula_enrichment
         self.logger.debug(f"Formula enrichment: {enable_formula_enrichment}")
+
+        self.pipeline_options.accelerator_options = AcceleratorOptions(
+            device=AcceleratorDevice.AUTO,  # CUDA if available, else MPS/CPU
+            num_threads=4,
+        )
 
         self.converter = DocumentConverter(
             format_options={

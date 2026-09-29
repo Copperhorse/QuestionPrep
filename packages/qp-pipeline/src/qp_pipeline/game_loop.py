@@ -26,6 +26,7 @@ if str(project_root) not in sys.path:
     sys.path.append(str(project_root))
 
 from qp_core.DBManager import DBManager
+from qp_core.device import get_device
 
 try:
     from sentence_transformers import CrossEncoder, SentenceTransformer
@@ -36,7 +37,7 @@ except ImportError:
     BGE_AVAILABLE = False
 
 try:
-    from huggingface_hub import snapshot_download, try_to_load_from_cache
+    from huggingface_hub import try_to_load_from_cache
 
     HF_HUB_AVAILABLE = True
 except ImportError:
@@ -205,8 +206,8 @@ class ChromaVerifier:
             client = chromadb.PersistentClient(path=persist_directory)
             self._collection = client.get_collection(self.COLLECTION)
             self._ready = self._collection.count() > 0
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"Chroma collection unavailable: {e}")
 
     @property
     def ready(self) -> bool:
@@ -225,9 +226,9 @@ class ChromaVerifier:
             return None
         if self._model is None:
             try:
-                self._model = SentenceTransformer(BGE_MODEL, local_files_only=True)
+                self._model = SentenceTransformer(BGE_MODEL, device=get_device(), local_files_only=True)
             except Exception:
-                self._model = SentenceTransformer(BGE_MODEL)
+                self._model = SentenceTransformer(BGE_MODEL, device=get_device())
         return self._model
 
     def query(self, text: str, n: int = 3) -> List[Dict]:
@@ -310,13 +311,13 @@ class LogicEngine:
 
                             try:
                                 cls._bi_encoder = SentenceTransformer(
-                                    BGE_MODEL, local_files_only=True
+                                    BGE_MODEL, device=get_device(), local_files_only=True
                                 )
                             except Exception:
                                 logger.info(
                                     "Bi-encoder not fully cached — downloading…"
                                 )
-                                cls._bi_encoder = SentenceTransformer(BGE_MODEL)
+                                cls._bi_encoder = SentenceTransformer(BGE_MODEL, device=get_device())
                             cls._bi_loaded = True  # only mark loaded on success
                         except KeyboardInterrupt:
                             logger.warning("Bi-encoder download interrupted by user.")
@@ -354,13 +355,13 @@ class LogicEngine:
                             # is partial (interrupted previous download).
                             try:
                                 cls._ce_model = CrossEncoder(
-                                    CE_NLI_MODEL, local_files_only=True
+                                    CE_NLI_MODEL, device=get_device(), local_files_only=True
                                 )
                             except Exception:
                                 logger.info(
                                     "Cross-encoder not fully cached — downloading…"
                                 )
-                                cls._ce_model = CrossEncoder(CE_NLI_MODEL)
+                                cls._ce_model = CrossEncoder(CE_NLI_MODEL, device=get_device())
                             cls._ce_loaded = True  # only mark loaded on success
                         except KeyboardInterrupt:
                             # User pressed Ctrl+C during download.
@@ -955,7 +956,7 @@ class TerminalInterview:
         uname = user["username"] if user else self.user_id[:8]
 
         if not RICH_AVAILABLE:
-            print(f"\n  QuestionPrep — Terminal Interview")
+            print("\n  QuestionPrep — Terminal Interview")
             print(f"  User: {uname}   Questions: {total}")
             if self.debug and self.chroma:
                 st = (
@@ -964,7 +965,7 @@ class TerminalInterview:
                     else "NOT READY"
                 )
                 print(f"  Chroma: {st}")
-            print(f"  Graders: lexical → bi-encoder (BGE) → cross-encoder NLI")
+            print("  Graders: lexical → bi-encoder (BGE) → cross-encoder NLI")
             return
 
         easy = sum(1 for q in questions.values() if q.difficulty == "Easy")

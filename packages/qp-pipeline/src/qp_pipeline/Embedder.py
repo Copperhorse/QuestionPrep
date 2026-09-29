@@ -3,7 +3,6 @@ Embedder.py — QA Vector Store + Indexer
 """
 
 import logging
-import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -14,6 +13,8 @@ current_file = Path(__file__).resolve()
 project_root = current_file.parents[4]
 if str(project_root) not in sys.path:
     sys.path.append(str(project_root))
+
+from qp_core.device import get_device  # noqa: E402  (needs sys.path set above)
 
 CHROMA_DIR = str(project_root / "data" / "chroma_store")
 DB_PATH = str(project_root / "data" / "rag_staging.db")
@@ -101,7 +102,7 @@ class VectorIndexer:
     def _get_model(self) -> SentenceTransformer:
         if self._model is None:
             logger.info(f"Loading embedding model: {self.MODEL_NAME}")
-            self._model = SentenceTransformer(self.MODEL_NAME)
+            self._model = SentenceTransformer(self.MODEL_NAME, device=get_device())
         return self._model
 
     def _embed(self, text: str) -> List[float]:

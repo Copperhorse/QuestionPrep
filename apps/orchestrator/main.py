@@ -8,13 +8,15 @@ import asyncio
 import logging
 import mimetypes
 import os
+import shlex
+import shutil
 import subprocess
 import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Dict, Optional, Set
+from typing import Annotated, Dict, List, Optional, Set
 
 from fastapi.responses import FileResponse
 
@@ -24,7 +26,16 @@ mimetypes.add_type("application/wasm", ".wasm")
 
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Request,
+    UploadFile,
+)
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 # At top of main.py, with other fastapi imports:
@@ -32,10 +43,12 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.responses import Response as PlainResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # ---------------- INTERNAL IMPORTS ----------------
+from qp_core.auth import create_token, load_secret, verify_token
 from qp_core.DBManager import DBManager
+from qp_core.device import get_device
 from qp_core.IDGenerator import IDGenerator
 from qp_core.SimHashHandler import SimHashHandler
 from qp_pipeline.ChunkEvaluator import ChunkEvaluator
@@ -66,19 +79,21 @@ DB_PATH = DATA_DIR / "rag_staging.db"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 # ---------------- LLAMA SERVER CONFIG ----------------
-_DEFAULT_LLAMA_BIN = (
-    "/home/copper/Desktop/Project/LLAMACPP/llama.cpp/build/bin/llama-server"
+# Same command everywhere: `llama serve -m <model> ...`
+LLAMA_CMD = shlex.split(os.environ.get("LLAMA_CMD", "llama serve"))
+LLAMA_MODEL = Path(
+    os.environ.get("LLAMA_MODEL", "/home/copper/models/Sharp-MiniCPM5-2B-Q8_K_M.gguf")
 )
-_DEFAULT_LLAMA_MODEL = (
-    "/home/copper/Desktop/Project/Model/LFM2.5-1.2B-Instruct-Q8_0.gguf"
-)
-
-LLAMA_BIN = Path(os.environ.get("LLAMA_BIN", _DEFAULT_LLAMA_BIN))
-LLAMA_MODEL = Path(os.environ.get("LLAMA_MODEL", _DEFAULT_LLAMA_MODEL))
 LLAMA_HOST = os.environ.get("LLAMA_HOST", "localhost")
 LLAMA_PORT = int(os.environ.get("LLAMA_PORT", "8080"))
 LLAMA_HEALTH_URL = f"http://{LLAMA_HOST}:{LLAMA_PORT}/v1/models"
 LLAMA_LOG = DATA_DIR / "server_log.txt"
+# Offload as many layers as fit on the GPU. llama.cpp ignores this on CPU-only
+# builds / machines without a GPU, so it is safe to leave on.
+LLAMA_NGL = os.environ.get("LLAMA_NGL", "99")
+# Max thinking tokens per request (-1 = unlimited, 0 = no thinking).
+LLAMA_REASONING_BUDGET = int(os.environ.get("LLAMA_REASONING_BUDGET", "4096"))
+LLAMA_EXTRA_ARGS = shlex.split(os.environ.get("LLAMA_EXTRA_ARGS", ""))
 
 HEALTH_RETRIES = 60
 HEALTH_INTERVAL = 3  # seconds
@@ -86,14 +101,20 @@ HEALTH_INTERVAL = 3  # seconds
 # ---------------- SESSION CONFIG ----------------
 SESSION_TTL_SECONDS = 1800  # 30 minutes
 
+# ---------------- AUTH CONFIG ----------------
+JWT_SECRET = load_secret(DATA_DIR)
+
 # ---------------- GLOBAL STATE ----------------
 db = DBManager(db_path=str(DB_PATH))
 active_sessions: Dict[str, InterviewSession] = {}
 _session_last_active: Dict[str, float] = {}
+_session_locks: Dict[str, asyncio.Lock] = {}
 
 _stt: Optional[SpeechToText] = None
 _tts: Optional[TextToSpeech] = None
 _llm_process: Optional[subprocess.Popen] = None
+_llama_lock = threading.Lock()  # one start/stop at a time
+_enriching_files: Set[str] = set()
 
 _tts_lock = threading.Lock()
 _stt_lock = threading.Lock()
@@ -166,12 +187,13 @@ async def _session_pruner():
         now = time.time()
         expired = [
             sid
-            for sid, last in _session_last_active.items()
+            for sid, last in list(_session_last_active.items())
             if now - last > SESSION_TTL_SECONDS
         ]
         for sid in expired:
             active_sessions.pop(sid, None)
             _session_last_active.pop(sid, None)
+            _session_locks.pop(sid, None)
             logger.info(f"Pruned expired session {sid[:8]}")
             await broadcast(
                 f"[WARNING] sessions: ■ Session {sid[:8]} pruned (TTL expired)"
@@ -193,15 +215,48 @@ def _llama_is_healthy() -> bool:
         return False
 
 
-def _kill_stale_server():
-    result = subprocess.run(["pkill", "-f", "llama-server"], capture_output=True)
-    if result.returncode == 0:
-        logger.info("Killed stale llama-server process.")
-        emit("[WARNING] llm: ■ Killed stale llama-server process")
-        time.sleep(2)
+def _stop_own_llama() -> None:
+    """
+    Stop the llama server *this process* started, if it is alive but unhealthy.
+    (The old code ran `pkill -f llama-server`, which also killed unrelated llama
+    servers on the machine, e.g. benchmark runs.)
+    """
+    global _llm_process
+    if _llm_process and _llm_process.poll() is None:
+        logger.warning("Stopping our unhealthy llama server before restart.")
+        emit("[WARNING] llm: ■ Stopping unhealthy llama server")
+        _llm_process.terminate()
+        try:
+            _llm_process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _llm_process.kill()
+    _llm_process = None
+
+
+def _build_llama_cmd() -> List[str]:
+    cmd = [
+        *LLAMA_CMD,
+        "-m",
+        str(LLAMA_MODEL),
+        "--host",
+        LLAMA_HOST,
+        "--port",
+        str(LLAMA_PORT),
+        "-ngl",
+        LLAMA_NGL,
+        "--reasoning-budget",
+        str(LLAMA_REASONING_BUDGET),
+    ]
+    return cmd + LLAMA_EXTRA_ARGS
 
 
 def _ensure_llama_running() -> bool:
+    # Two "Generate" clicks used to race here and kill each other's server.
+    with _llama_lock:
+        return _ensure_llama_running_locked()
+
+
+def _ensure_llama_running_locked() -> bool:
     global _llm_process
 
     if _llama_is_healthy():
@@ -209,48 +264,31 @@ def _ensure_llama_running() -> bool:
         emit("[INFO] llm: ✓ LLM server already running and healthy")
         return True
 
-    if not LLAMA_BIN.exists():
-        logger.error(f"llama-server binary not found: {LLAMA_BIN}")
-        emit(f"[ERROR] llm: ✗ llama-server binary not found: {LLAMA_BIN}")
+    if shutil.which(LLAMA_CMD[0]) is None:
+        logger.error(f"llama command not found on PATH: {LLAMA_CMD[0]}")
+        emit(f"[ERROR] llm: ✗ llama command not found: {LLAMA_CMD[0]}")
         return False
     if not LLAMA_MODEL.exists():
         logger.error(f"LLM model not found: {LLAMA_MODEL}")
         emit(f"[ERROR] llm: ✗ Model file not found: {LLAMA_MODEL}")
         return False
 
-    _kill_stale_server()
+    _stop_own_llama()
 
-    log_fh = open(LLAMA_LOG, "w")
-    logger.info("Starting llama-server…")
-    emit(f"[INFO] llm: ▶ Starting llama-server ({LLAMA_MODEL.name})…")
-    _llm_process = subprocess.Popen(
-        [
-            str(LLAMA_BIN),
-            "-m",
-            str(LLAMA_MODEL),
-            "--host",
-            LLAMA_HOST,
-            "--port",
-            str(LLAMA_PORT),
-        ],
-        stdout=log_fh,
-        stderr=log_fh,
-    )
-    log_fh.close()
+    cmd = _build_llama_cmd()
+    logger.info(f"Starting llama server: {' '.join(cmd)}")
+    emit(f"[INFO] llm: ▶ Starting llama serve ({LLAMA_MODEL.name})…")
+    with open(LLAMA_LOG, "w") as log_fh:
+        _llm_process = subprocess.Popen(cmd, stdout=log_fh, stderr=log_fh)
 
-    logger.info(
-        f"llama-server started (PID {_llm_process.pid}). Waiting for model to load…"
-    )
-    emit(
-        f"[INFO] llm: llama-server PID {_llm_process.pid} — waiting for model to load…"
-    )
+    logger.info(f"llama server started (PID {_llm_process.pid}). Waiting for model…")
+    emit(f"[INFO] llm: llama server PID {_llm_process.pid} — waiting for model to load…")
 
     time.sleep(10)
     if _llm_process.poll() is not None:
-        logger.error("llama-server died immediately. Check data/server_log.txt")
-        emit(
-            "[ERROR] llm: ✗ llama-server exited immediately — check data/server_log.txt"
-        )
+        logger.error("llama server died immediately. Check data/server_log.txt")
+        emit("[ERROR] llm: ✗ llama server exited immediately — check data/server_log.txt")
+        _llm_process = None
         return False
 
     for attempt in range(1, HEALTH_RETRIES + 1):
@@ -261,15 +299,11 @@ def _ensure_llama_running() -> bool:
             emit(f"[INFO] llm: ✓ LLM server ready after {elapsed}s")
             return True
         if _llm_process.poll() is not None:
-            logger.error(
-                "llama-server process died while waiting. Check data/server_log.txt"
-            )
-            emit(
-                "[ERROR] llm: ✗ llama-server died during startup — check data/server_log.txt"
-            )
+            logger.error("llama server died while waiting. Check data/server_log.txt")
+            emit("[ERROR] llm: ✗ llama server died during startup — check data/server_log.txt")
+            _llm_process = None
             return False
         emit(f"[DEBUG] llm: health check {attempt}/{HEALTH_RETRIES}…")
-        logger.debug(f"Health check {attempt}/{HEALTH_RETRIES}…")
 
     logger.error("Timeout waiting for LLM server to become healthy.")
     emit("[ERROR] llm: ✗ Timeout waiting for LLM server — aborting")
@@ -300,6 +334,7 @@ def _stop_llama_server():
 async def lifespan(app: FastAPI):
     global _main_loop
     _main_loop = asyncio.get_running_loop()
+    logger.info(f"Torch models will run on: {get_device()}")
     asyncio.create_task(_session_pruner())
     await broadcast("[INFO] orchestrator: ✓ QuestionPrep API started")
     logger.info("QuestionPrep API started.")
@@ -353,7 +388,7 @@ class LoginRequest(BaseModel):
 
 class EvaluateRequest(BaseModel):
     session_id: str
-    user_answer: str
+    user_answer: str = Field(..., max_length=5000)
 
 
 class GenerateRequest(BaseModel):
@@ -361,15 +396,57 @@ class GenerateRequest(BaseModel):
 
 
 class StartInterviewRequest(BaseModel):
-    user_id: str
+    # The user comes from the auth token. A legacy `user_id` in the body is ignored.
+    file_id: Optional[str] = None
 
 
 class TTSRequest(BaseModel):
-    text: str
+    text: str = Field(..., max_length=2000)
 
 
 class EmailUpdateRequest(BaseModel):
     new_email: str
+
+
+# ==========================================
+# AUTH DEPENDENCY
+# ==========================================
+
+
+def get_current_user(request: Request) -> str:
+    """Resolve the caller from `Authorization: Bearer <token>`; returns user_id."""
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    challenge = {"WWW-Authenticate": "Bearer"}
+    if scheme.lower() != "bearer" or not token.strip():
+        raise HTTPException(401, "Not authenticated", headers=challenge)
+    user_id = verify_token(token.strip(), JWT_SECRET)
+    # Checking the DB also invalidates tokens of deleted accounts.
+    if not user_id or not db.get_user_by_id(user_id):
+        raise HTTPException(401, "Invalid or expired token", headers=challenge)
+    return user_id
+
+
+CurrentUser = Annotated[str, Depends(get_current_user)]
+
+
+def _require_self(path_user_id: str, current_user: str) -> None:
+    if path_user_id != current_user:
+        raise HTTPException(403, "You can only modify your own account")
+
+
+def _require_file_owner(user_id: str, file_id: str) -> Dict:
+    """Return the file row if it belongs to the user, else 404 (no existence leak)."""
+    for f in db.get_files_for_user(user_id):
+        if f.get("file_id") == file_id:
+            return f
+    raise HTTPException(404, "File not found")
+
+
+def _get_owned_session(session_id: str, user_id: str) -> InterviewSession:
+    session = active_sessions.get(session_id)
+    if not session or session.user_id != user_id:
+        raise HTTPException(404, "Session not found or expired")
+    return session
 
 
 # ==========================================
@@ -448,6 +525,7 @@ def run_enrichment_task(file_id: str):
         emit(f"[ERROR] enricher: ✗ Enrichment failed for {file_id[:8]}: {e}")
     finally:
         _dec_enrichments()
+        _enriching_files.discard(file_id)
 
 
 # ==========================================
@@ -492,7 +570,10 @@ async def get_interview_page(request: Request):
 
 
 @app.post("/api/auth/signup")
-async def signup(user: SignupRequest):
+@limiter.limit("5/minute")
+def signup(request: Request, user: SignupRequest):
+    # Plain `def`: FastAPI runs it in a worker thread, so the ~150 ms PBKDF2 hash
+    # no longer blocks the event loop.
     user_id = db.create_user(
         username=user.username,
         email=user.email,
@@ -504,13 +585,17 @@ async def signup(user: SignupRequest):
 
 
 @app.post("/api/auth/login")
-async def login(user: LoginRequest):
-    db_user = db.get_user_by_username(user.username)
-    if not db_user:
-        raise HTTPException(status_code=404, detail="User not found")
-    if not db.verify_password(user.username, user.password):
-        raise HTTPException(status_code=401, detail="Invalid password")
-    return {"token": "mock-jwt-token", "user": db_user}
+@limiter.limit("10/minute")
+def login(request: Request, creds: LoginRequest):
+    db_user = db.get_user_by_username(creds.username)
+    if not db.verify_password(creds.username, creds.password):
+        if not db_user:
+            # Burn the same hashing time so response time doesn't reveal
+            # whether the username exists.
+            DBManager._hash_password(creds.password)
+        # One message for "no such user" and "wrong password".
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    return {"token": create_token(db_user["user_id"], JWT_SECRET), "user": db_user}
 
 
 @app.get("/session", response_class=HTMLResponse)
@@ -519,31 +604,44 @@ async def get_session_page(request: Request):
 
 
 @app.get("/api/auth/profile")
-async def get_profile(user_id: str):
-    user = db.get_user_by_id(user_id)
+def get_profile(current_user: CurrentUser):
+    user = db.get_user_by_id(current_user)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     return {"profile": user}
 
 
 @app.delete("/api/users/{user_id}")
-async def delete_user_account(user_id: str):
+def delete_user_account(user_id: str, current_user: CurrentUser):
+    _require_self(user_id, current_user)
+
+    # Remove the user's files (and embeddings) unless another account shares them.
     try:
-        db.delete_user(user_id)
-        return {"status": "success", "message": "Account deleted successfully."}
+        indexer = VectorIndexer()
+        for f in db.get_files_for_user(user_id):
+            fid = f.get("file_id")
+            if fid and len(db.get_users_for_file(fid)) <= 1:
+                try:
+                    indexer.delete_embeddings_for_file(fid)
+                except Exception as e:
+                    logger.warning(f"Chroma cleanup failed for {fid[:8]}: {e}")
+                db.delete_file(fid)
     except Exception as e:
-        logger.error(f"Failed to delete user {user_id}: {e}")
+        logger.warning(f"File cleanup during account deletion failed: {e}")
+
+    if not db.delete_user(user_id):
         raise HTTPException(status_code=500, detail="Failed to delete account.")
+    return {"status": "success", "message": "Account deleted successfully."}
 
 
 @app.put("/api/users/{user_id}/email")
-async def update_user_email(user_id: str, payload: EmailUpdateRequest):
-    try:
-        db.update_user_email(user_id, payload.new_email)
-        return {"status": "success", "message": "Email updated successfully."}
-    except Exception as e:
-        logger.error(f"Failed to update email for {user_id}: {e}")
-        raise HTTPException(status_code=500, detail="Failed to update email.")
+def update_user_email(user_id: str, payload: EmailUpdateRequest, current_user: CurrentUser):
+    _require_self(user_id, current_user)
+    # db.update_user_email returns False (it doesn't raise) on a duplicate email,
+    # and the old handler reported success anyway.
+    if not db.update_user_email(user_id, payload.new_email):
+        raise HTTPException(status_code=409, detail="That email is already in use.")
+    return {"status": "success", "message": "Email updated successfully."}
 
 
 # ==========================================
@@ -555,32 +653,34 @@ async def update_user_email(user_id: str, payload: EmailUpdateRequest):
 @limiter.limit("5/minute")
 async def ingest_file(
     request: Request,
-    user_id: str,
     background_tasks: BackgroundTasks,
+    current_user: CurrentUser,
     file: UploadFile = File(...),
 ):
-    if not db.get_user_by_id(user_id):
-        raise HTTPException(status_code=404, detail="User not found")
-
-    temp_path = DATA_DIR / f"{uuid.uuid4()}_{file.filename}"
+    # .name strips any directory components the client put in the filename.
+    safe_name = Path(file.filename or "upload.pdf").name
+    temp_path = DATA_DIR / f"{uuid.uuid4()}_{safe_name}"
     with open(temp_path, "wb") as f:
         f.write(await file.read())
 
-    background_tasks.add_task(run_ingestion_task, temp_path, user_id)
+    background_tasks.add_task(run_ingestion_task, temp_path, current_user)
     return {
         "status": "processing",
         "message": "File uploaded. Ingestion running in background.",
-        "filename": file.filename,
+        "filename": safe_name,
     }
 
 
 @app.post("/api/questions/generate")
 @limiter.limit("10/minute")
-async def generate_questions(
+def generate_questions(
     request: Request,
     req: GenerateRequest,
     background_tasks: BackgroundTasks,
+    current_user: CurrentUser,
 ):
+    _require_file_owner(current_user, req.file_id)
+
     existing = db.get_questions_for_file(req.file_id)
     if existing:
         return {
@@ -590,20 +690,24 @@ async def generate_questions(
             ),
             "skipped": True,
         }
+    if req.file_id in _enriching_files:
+        return {
+            "message": f"Enrichment for {req.file_id[:8]} is already running.",
+            "skipped": True,
+        }
+    _enriching_files.add(req.file_id)
     background_tasks.add_task(run_enrichment_task, req.file_id)
     return {"message": f"Enrichment and indexing started for file {req.file_id}"}
 
 
 @app.get("/api/files")
-async def list_user_files(user_id: str):
-    return {"files": db.get_files_for_user(user_id)}
+def list_user_files(current_user: CurrentUser):
+    return {"files": db.get_files_for_user(current_user)}
 
 
 @app.delete("/api/files/{file_id}")
-async def delete_file(file_id: str, user_id: str):
-    user_files = db.get_files_for_user(user_id)
-    if not any(f["file_id"] == file_id for f in user_files):
-        raise HTTPException(status_code=403, detail="File not found or access denied")
+def delete_file(file_id: str, current_user: CurrentUser):
+    _require_file_owner(current_user, file_id)
 
     try:
         indexer = VectorIndexer()
@@ -618,7 +722,8 @@ async def delete_file(file_id: str, user_id: str):
 
 
 @app.delete("/api/files/all/{user_id}")
-async def delete_all_user_files(user_id: str):
+def delete_all_user_files(user_id: str, current_user: CurrentUser):
+    _require_self(user_id, current_user)
     files = db.get_files_for_user(user_id)
     indexer = VectorIndexer()
     for f in files:
@@ -626,24 +731,17 @@ async def delete_all_user_files(user_id: str):
         if fid:
             try:
                 indexer.delete_embeddings_for_file(fid)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(f"Chroma cleanup failed for {fid[:8]}: {e}")
             db.delete_file(fid)
     return {"status": "success", "message": "All files deleted."}
 
 
 @app.get("/api/files/{file_id}/audit")
-async def get_file_audit(file_id: str):
-    try:
-        metadata_list = db.get_files_for_user(
-            None
-        )  # Not ideal, but safe fallback if no direct get_file method exists
-        metadata = next(
-            (f for f in metadata_list if f.get("file_id") == file_id),
-            {"file_id": file_id},
-        )
-    except Exception:
-        metadata = {"file_id": file_id}
+def get_file_audit(file_id: str, current_user: CurrentUser):
+    # Ownership check doubles as the metadata lookup (the old code called
+    # get_files_for_user(None), which always returned an empty list).
+    metadata = _require_file_owner(current_user, file_id)
 
     try:
         questions = db.get_questions_for_file(file_id) or []
@@ -679,15 +777,19 @@ async def get_file_audit(file_id: str):
 
 
 @app.post("/api/interview/start")
-async def start_interview(req: StartInterviewRequest):
-    if not db.get_user_by_id(req.user_id):
-        raise HTTPException(status_code=404, detail="User not found")
+async def start_interview(req: StartInterviewRequest, current_user: CurrentUser):
+    if req.file_id:
+        await run_in_threadpool(_require_file_owner, current_user, req.file_id)
 
     session_id = str(uuid.uuid4())
-    session = InterviewSession(
-        session_id=session_id, user_id=req.user_id, db_path=str(DB_PATH)
+    session = await run_in_threadpool(
+        InterviewSession,
+        session_id=session_id,
+        user_id=current_user,
+        db_path=str(DB_PATH),
+        file_id=req.file_id,
     )
-    first_question = session.start_interview()
+    first_question = await run_in_threadpool(session.start_interview)
 
     if not first_question:
         raise HTTPException(
@@ -696,26 +798,29 @@ async def start_interview(req: StartInterviewRequest):
 
     active_sessions[session_id] = session
     _session_last_active[session_id] = time.time()
-    await broadcast(
-        f"[INFO] sessions: ✓ New session {session_id[:8]} started for user {req.user_id[:8]}"
-    )
+    await broadcast(f"[INFO] sessions: ✓ New session {session_id[:8]} started")
     return {"session_id": session_id, "first_question": first_question}
 
 
 @app.post("/api/interview/evaluate")
-async def evaluate_answer(req: EvaluateRequest):
-    session = active_sessions.get(req.session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
+async def evaluate_answer(req: EvaluateRequest, current_user: CurrentUser):
+    session = _get_owned_session(req.session_id, current_user)
     _session_last_active[req.session_id] = time.time()
-    return session.evaluate_turn(req.user_answer)
+
+    # Scoring runs the bi-encoder + NLI cross-encoder (blocking, GPU/CPU heavy).
+    # Calling it directly inside `async def` froze the whole server — SSE, status
+    # polling and every other request — until it finished. Run it in a worker
+    # thread, one evaluation at a time per session.
+    lock = _session_locks.setdefault(req.session_id, asyncio.Lock())
+    async with lock:
+        result = await run_in_threadpool(session.evaluate_turn, req.user_answer)
+    _session_last_active[req.session_id] = time.time()
+    return result
 
 
 @app.get("/api/interview/{session_id}/status")
-async def get_session_status(session_id: str):
-    session = active_sessions.get(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found or expired")
+async def get_session_status(session_id: str, current_user: CurrentUser):
+    session = _get_owned_session(session_id, current_user)
     current_q = session.ctx.current_question
     return {
         "alive": True,
@@ -726,10 +831,8 @@ async def get_session_status(session_id: str):
 
 
 @app.get("/api/interview/{session_id}/summary")
-async def get_summary(session_id: str):
-    session = active_sessions.get(session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
+async def get_summary(session_id: str, current_user: CurrentUser):
+    session = _get_owned_session(session_id, current_user)
 
     history = session.ctx.history
     avg_score = sum(r.similarity for r in history) / len(history) if history else 0.0
@@ -750,11 +853,15 @@ async def get_summary(session_id: str):
 
 
 @app.delete("/api/interview/{session_id}")
-async def end_session(session_id: str):
+async def end_session(session_id: str, current_user: CurrentUser):
     global _stt
-    if session_id in active_sessions:
-        del active_sessions[session_id]
+    session = active_sessions.get(session_id)
+    if session is not None and session.user_id != current_user:
+        raise HTTPException(status_code=404, detail="Session not found or expired")
+
+    active_sessions.pop(session_id, None)
     _session_last_active.pop(session_id, None)
+    _session_locks.pop(session_id, None)
 
     if not active_sessions and _stt is not None:
         with _stt_lock:
@@ -777,7 +884,7 @@ async def end_session(session_id: str):
 
 
 @app.post("/api/analyze-speech")
-async def analyze_speech(audio: UploadFile = File(...)):
+async def analyze_speech(current_user: CurrentUser, audio: UploadFile = File(...)):
     try:
         audio_bytes = await audio.read()
         loop = asyncio.get_running_loop()
@@ -797,21 +904,21 @@ async def analyze_speech(audio: UploadFile = File(...)):
     except FileNotFoundError as e:
         msg = "ffmpeg not found. Install it: sudo apt install ffmpeg (Linux) or brew install ffmpeg (Mac)."
         logger.error(msg)
-        raise HTTPException(status_code=500, detail=msg)
+        raise HTTPException(status_code=500, detail=msg) from e
     except RuntimeError as e:
         if "ffmpeg" in str(e).lower():
             msg = f"ffmpeg decode failed: {e}. Check the audio format sent by the browser."
         else:
             msg = str(e)
         logger.exception(f"STT runtime error: {e}")
-        raise HTTPException(status_code=500, detail=msg)
+        raise HTTPException(status_code=500, detail=msg) from e
     except Exception as e:
         logger.exception(f"Speech analysis failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @app.post("/api/tts")
-async def text_to_speech(req: TTSRequest):
+async def text_to_speech(req: TTSRequest, current_user: CurrentUser):
     if not req.text or not req.text.strip():
         raise HTTPException(status_code=400, detail="Text cannot be empty")
     try:
@@ -826,7 +933,7 @@ async def text_to_speech(req: TTSRequest):
         return PlainResponse(content=audio_data, media_type="audio/wav")
     except Exception as e:
         logger.exception(f"TTS failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 # ==========================================
@@ -868,7 +975,7 @@ async def sse_events(request: Request):
 @app.get("/api/status")
 async def get_system_status():
     return {
-        "llm_server_running": _llama_is_healthy(),
+        "llm_server_running": await run_in_threadpool(_llama_is_healthy),
         "active_enrichments": _active_enrichments,
         "sessions_with_asr": 1 if _stt is not None else 0,
         "active_sessions": len(active_sessions),
@@ -882,4 +989,9 @@ async def get_system_status():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("apps.orchestrator.main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run(
+        "apps.orchestrator.main:app",
+        host=os.environ.get("QP_HOST", "127.0.0.1"),
+        port=int(os.environ.get("QP_PORT", "8000")),
+        reload=True,
+    )

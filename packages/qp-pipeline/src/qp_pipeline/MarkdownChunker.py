@@ -2,7 +2,7 @@ import re
 import textwrap
 import time  # <--- Added for timing
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -161,7 +161,7 @@ class MarkdownChunker:
 
         for pat, c_type in self.block_patterns:
 
-            def replacer(match):
+            def replacer(match, c_type=c_type):
                 content = match.group(0)
                 mask_id = f"__MASK_{uuid.uuid4().hex[:8]}__"
                 mask_store[mask_id] = (content, c_type)

@@ -5,9 +5,59 @@
 
 const API_BASE = "";
 const SESSION_KEY = "qp_session_id";
+const SESSION_FILE_KEY = "qp_session_file"; // which file the stored session is for
+
+// ---- auth-fetch shim: attach `Authorization: Bearer <token>` to same-origin API calls ----
+// Same snippet lives in auth-fetch.js; include that file in your base template and
+// delete these copies when convenient. The guard makes double-loading harmless.
+(function installAuthFetch() {
+  if (window.__qpAuthFetch) return;
+  window.__qpAuthFetch = true;
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async (input, init = {}) => {
+    const rawUrl = typeof input === "string" ? input : input.url;
+    let sameOrigin = false;
+    try {
+      sameOrigin = new URL(rawUrl, location.href).origin === location.origin;
+    } catch {
+      /* treat as cross-origin */
+    }
+    const isAuthEndpoint = /\/api\/auth\/(login|signup)(\?|$)/.test(rawUrl);
+
+    if (sameOrigin && !isAuthEndpoint) {
+      const token = localStorage.getItem("qp_token");
+      if (token) {
+        const headers = new Headers(
+          init.headers || (input instanceof Request ? input.headers : undefined),
+        );
+        if (!headers.has("Authorization"))
+          headers.set("Authorization", `Bearer ${token}`);
+        init = { ...init, headers };
+      }
+    }
+
+    const res = await nativeFetch(input, init);
+    if (res.status === 401 && sameOrigin && !isAuthEndpoint) {
+      localStorage.removeItem("qp_token");
+      localStorage.removeItem("qp_user_id");
+      localStorage.removeItem("qp_session_id");
+      if (!location.pathname.startsWith("/login")) location.href = "/login";
+    }
+    return res;
+  };
+})();
+
 const DRAFT_KEY = "qp_draft_answer";
 
 let sessionId = null;
+// `/interview?file_id=…` scopes the session to one uploaded file.
+const _fileIdFromUrl =
+  new URLSearchParams(window.location.search).get("file_id") || "";
+
+function clearStoredSession() {
+  localStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(SESSION_FILE_KEY);
+}
 const userId = localStorage.getItem("qp_user_id");
 let _questionNumber = 0;
 
@@ -118,15 +168,23 @@ function setSubmitLabel(text) {
 async function tryResumeSession() {
   const storedId = localStorage.getItem(SESSION_KEY);
   if (!storedId) return false;
+  // Never resume a session that was started for a different file (or for no file).
+  if ((localStorage.getItem(SESSION_FILE_KEY) || "") !== _fileIdFromUrl) {
+    fetch(`${API_BASE}/api/interview/${storedId}`, { method: "DELETE" }).catch(
+      () => {},
+    );
+    clearStoredSession();
+    return false;
+  }
   try {
     const res = await fetch(`${API_BASE}/api/interview/${storedId}/status`);
     if (!res.ok) {
-      localStorage.removeItem(SESSION_KEY);
+      clearStoredSession();
       return false;
     }
     const data = await res.json();
     if (data.state === "TERMINAL") {
-      localStorage.removeItem(SESSION_KEY);
+      clearStoredSession();
       return false;
     }
     sessionId = storedId;
@@ -140,7 +198,7 @@ async function tryResumeSession() {
     }
     return true;
   } catch {
-    localStorage.removeItem(SESSION_KEY);
+    clearStoredSession();
     return false;
   }
 }
@@ -153,14 +211,9 @@ async function startInterview() {
   const resumed = await tryResumeSession();
   if (resumed) return;
 
-  // Add this to grab the file_id from the URL
-  const urlParams = new URLSearchParams(window.location.search);
-  const fileIdParam = urlParams.get("file_id");
-
-  const payload = { user_id: userId };
-  if (fileIdParam) {
-    payload.file_id = fileIdParam;
-  }
+  // The server takes the user from the auth token; only the file scope is sent.
+  const payload = {};
+  if (_fileIdFromUrl) payload.file_id = _fileIdFromUrl;
 
   try {
     const res = await fetch(`${API_BASE}/api/interview/start`, {
@@ -173,6 +226,7 @@ async function startInterview() {
     if (res.ok) {
       sessionId = data.session_id;
       localStorage.setItem(SESSION_KEY, sessionId);
+      localStorage.setItem(SESSION_FILE_KEY, _fileIdFromUrl);
       appendQuestion(data.first_question);
       setSubmitEnabled(true);
     } else {
@@ -217,7 +271,7 @@ async function submitAnswer() {
         appendSystemMessage(
           "You've answered all available questions — great work!",
         );
-        localStorage.removeItem(SESSION_KEY);
+        clearStoredSession();
         showSummaryButton();
       } else if (data.next_question) {
         appendQuestion(data.next_question);
@@ -240,7 +294,7 @@ async function submitAnswer() {
 async function endSession() {
   const sid = sessionId;
   if (sid) {
-    localStorage.removeItem(SESSION_KEY);
+    clearStoredSession();
   }
   _clearDraft();
   window.location.href = sid ? `/session?sid=${sid}` : "/profile";
