@@ -39,10 +39,14 @@ runs `EnrichmentManager.enrich_single_file` (`qp_pipeline/Enricher.py`). Per usa
 |---|---|
 | Metadata | LLM returns summary, tags and triplets; tags / triplets not found in the text are dropped |
 | Pass 1 | LLM proposes questions (Easy / Medium / Hard) with a verbatim `source_quote` |
-| Quote guard | the quote must appear (exactly or fuzzily) in the chunk |
-| Pass 2 | LLM writes a short reference answer from the quote |
-| Filters | deflection patterns, quote/answer overlap, structural checks |
-| Validator | lexical overlap gate → bge similarity → NLI cross-encoder (entailment / contradiction) |
+| Quote | the quote is located in the chunk (`verify.locate_quote`) and replaced by the exact chunk text, so the stored quote is always verbatim; a quote that cannot be found rejects the pair before any answer is written |
+| Pass 2 | LLM writes a short reference answer from the quote (skipped by the `combined` prompt sets) |
+| Filters | Pass-2 refusal (`NOT_ENOUGH_INFORMATION`) and deflection patterns |
+| Verifier | prose chunks: `verify.py` checks the answer against the chunk (numbers must occur in it, no mostly-unfamiliar sentence, at most one unfamiliar technical term), then the question (an answer that only repeats it, a "how many" answer with no quantity, a "why"/"purpose" answer with no reason, an answer far from its quote). Math chunks keep the lexical → bge → NLI validator |
+
+The verifier checks provenance and support. It cannot tell that a grounded answer does not really answer the
+question (about 1 accepted pair in 50 on the gold set, more in the held-out runs); judges were tried and did not
+help, see [evals/report.md](../evals/report.md).
 
 Accepted pairs go to `chunk_questions`, rejected ones (with a reason) to `chunk_rejections`.
 

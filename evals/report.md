@@ -76,7 +76,8 @@ run-to-run variance is unmeasured.
    causal word ("because", "through", "allows", …) in the *answer* to any question starting
    with "why"/"how". It pulls against the short, extractive answers the `grounded`/`fewshot`
    prompts ask for, so it likely discards otherwise good mechanism questions. I did not test
-   this directly (no run with the rule relaxed), so treat it as a hypothesis.
+   this when I wrote it; the new verifier (below) drops the rule and the held-out run supports it: Sharp's
+   Medium + Hard questions went from 1 to 5.
 8. **VRAM:** peak 3.0 GB (LFM) to 3.6 GB (Sharp/MiniCPM) with bge + NLI loaded, so all except
    Nanbeige (5.3 GB) leave plenty of room on an 8 GB card.
 
@@ -126,20 +127,136 @@ Two separate things limit Medium/Hard output, and neither is fixed by wording:
 causal word in the source quote instead of the answer) with `fewshot` and `bloom_fewshot`, and repeat
 each cell 2–3 times. A larger model is the other lever, but only models up to about 4B are registered in the harness because bge, NLI and Docling share the 8 GB GPU.
 
+## Reasoning budget 2048 (`fewshot`)
+
+Same chunks and prompt set as the budget-0 `fewshot` rows, with `--reasoning-budget 2048`.
+
+| model | budget | accepted / rejected | grounding | answer words | E/M/H | R/U/A (stem) | completion tokens | minutes |
+|---|---|---|---|---|---|---|---|---|
+| lfm2.5-2.6b | 0 | 9 / 10 | 0.883 | 21.8 | 6/2/1 | 7/0/2 | 4,633 | 1.5 |
+| lfm2.5-2.6b | 2048 | 6 / 15 | 0.901 | 20.0 | 5/1/0 | 4/1/1 | 36,385 | 10.2 |
+| sharp-minicpm5 | 0 | 10 / 9 | 0.946 | 12.1 | 9/1/0 | 10/0/0 | 48,632 | 15.1 |
+| sharp-minicpm5 | 2048 | 9 / 7 | 0.918 | 14.7 | 7/1/1 | 8/1/0 | 41,339 | 12.8 |
+
+- **Reasoning did not help.** LFM wrote 8× more tokens, took 7× longer and accepted fewer questions (6 vs 9);
+  its rejections rose from 10 to 15. Sharp was unchanged within noise (9 vs 10) and no better on level:
+  8 of its 9 accepted questions are Easy/Remember-style, and its one Hard question ("What causes dot
+  products to get large in attention?") is a plain fact question.
+- **Sharp's budget setting appears to have no effect.** It used about 1,250 completion tokens per call at
+  budget 0 and about 1,290 at 2048, whereas LFM's per-call tokens went from about 120 to about 890. So for
+  Sharp the two rows are close to two runs of the same configuration, and their 10 vs 9 gap is a rough
+  measure of run-to-run noise. I did not find out why the flag does not limit Sharp (the llama logs do not
+  record it).
+- **The validator is still the main filter.** The why/how causal-word rule again rejected most Medium
+  candidates (2 of Sharp's 4 and 3 of LFM's 6 Medium candidates at 2048), so extra thinking cannot
+  reach the questions it would improve.
+- **Conclusion:** keep budget 0 for LFM (cheaper and better). For Sharp the budget makes no difference.
+
+## Verifying question/answer pairs
+
+**Why.** Reading the 35 pairs the old checks rejected in the four best runs, about 25 were correct and grounded
+("How many layers are in the encoder? — 6 layers" was rejected for having no causal word). The old checks also let
+some bad pairs through: an answer that restates the question, or "what is the purpose of X?" answered with a
+description of X. `qp_pipeline/verify.py` replaces the quote guard, the answer/quote swap and the validator gates for
+prose chunks (math keeps the old validator). Details are in its docstring and in
+[docs/architecture.md](../docs/architecture.md).
+
+**Gold set** (`corpus/gold_qa.json`, built by `build_gold_set.py`): 277 distinct question/answer pairs collected from
+the runs above, each read against its chunk by one reviewer (248 good, 15 bad, 14 borderline, which are left out of
+the rates), plus 99 synthetic bad pairs made from good ones (a changed number, an appended invented sentence, a
+swapped technical term, an answer from another chunk, a reworded question).
+
+| Checks | Good pairs discarded | Real bad accepted | Synthetic bad accepted |
+|---|---|---|---|
+| Old (quote guard + validator) | 151/248 (61%) | 5/15 | 8/99 |
+| New (`verify.py`) | 6/248 (2%) | 5/15 | 4/99 |
+
+Read this table with care. The 61% is the cost of *lost yield*, found by reading rejections before anything was
+built; it says nothing about how good the kept pairs are. The new checks' other two numbers are optimistic: the rules
+(purpose markers, the "how many" rule, sentence-length floor, similarity threshold) were shaped by the mistakes seen
+in these same pairs, the synthetic negatives are the very failures the rules target, only 15 real bad pairs exist,
+and the labels are one person's. The five real bad pairs still accepted are grounded answers that do not answer the
+question, circular reasoning, and one wrong source (a decoder answer that quotes the encoder).
+
+**Judges for what is left.** None earned its place, so the pipeline runs the deterministic checks alone.
+
+| Judge | Good accepted | Real bad accepted | Synthetic bad accepted | Cost | Note |
+|---|---|---|---|---|---|
+| LFM2.5-2.6B (yes/no prompt, then an evidence-first prompt) | 60/60 | 15/15 | 30/30 | 0.6–1.3 s/call | says yes to everything, including synthetic pairs it never wrote, so self-grading alone does not explain it |
+| Sharp-MiniCPM5, verdict `answers_question` | 29/30 | 11/15 | 12/20 | 24 s/call | precise but catches almost nothing |
+| Sharp-MiniCPM5, verdict `supported` | 16/30 | 6/15 | 2/20 | same call | rejects about half of the good pairs |
+| HHEM-2.1-Open, premise = chunk (threshold set for ≤3% false-reject) | 241/248 | 13/15 | 24/99 | 0.30 s/pair, CPU | AUROC 0.72 vs real bad, 0.90 vs synthetic bad |
+| HHEM-2.1-Open, premise = quote only | 241/248 | 15/15 | 85/99 | 0.11 s/pair | premise too narrow: worse (AUROC 0.58 / 0.79) |
+| Extractive QA (`deepset/roberta-base-squad2`) | 241/248 | 15/15 | 99/99 | 1.5 s/pair | the 3%-false-reject threshold falls to 0: no effect |
+
+Of the 5 real bad pairs the new checks accept, Sharp's `answers_question` caught none and `supported` caught 3, but
+`supported` also rejects 12 of the 28 good pairs the checks accept (43%). HHEM on top of the new checks lowers
+synthetic false-accepts from 4 to 1 and leaves the real ones at 5, at the price of about 6 more good pairs lost
+(236/248 kept instead of 242). Support classifiers cannot see "grounded but does not answer the question" by design.
+The Sharp rows come from a 65-pair sample and cost 24 s per call, so a judge on every pair would add minutes per file.
+The judge scoring code stays in `eval_verifier.py --judge` for trying other models.
+
+**Published benchmarks for the classifier candidates** (different benchmarks, not directly comparable; none tests
+short extractive answers against one quote):
+
+| Model | Size | Result | Source |
+|---|---|---|---|
+| MiniCheck-Flan-T5-Large | 770M | 74.7 average balanced accuracy on LLM-AggreFact | [MiniCheck paper](https://arxiv.org/abs/2404.10774) |
+| MiniCheck-RoBERTa-Large | 355M | 72.7 on LLM-AggreFact; 68.8 claim-wise / 62.5 summary-wise on Vectara's suite | same; [Vectara 2025](https://arxiv.org/abs/2505.04847) |
+| AlignScore-large | 355M | 70.4; 65.2 / 58.3 on Vectara's suite | same |
+| HHEM-2.1-Open | 110M | 67.1 claim-wise / 65.8 summary-wise on Vectara's suite (no LLM-AggreFact figure found) | [Vectara 2025](https://arxiv.org/abs/2505.04847), [model card](https://huggingface.co/vectara/hallucination_evaluation_model) |
+| GPT-4, zero-shot | n/a | 75.3 on LLM-AggreFact | MiniCheck paper |
+
+MiniCheck itself was not run here. `convaiinnovations/laya-typed-decisions` was considered and rejected: its model
+card says it is a classifier for four synthetic decision workflows and "cannot assess factuality/entailment".
+
+## Held-out run (`s5`): old checks vs new checks
+
+The gold-set numbers were tuned on the same pairs, so `fewshot` was run again on both models with the new checks
+(`--verifier new`), same prompt, chunks and budget as `s2`. I read every accepted pair against the chunk.
+
+| Model | Checks | Accepted | Fine | Wrong / weak | Medium + Hard | Grounding |
+|---|---|---|---|---|---|---|
+| LFM2.5-2.6B | old (s2) | 9 | 8 | 1 | 3 | 0.883 |
+| LFM2.5-2.6B | new (s5) | 14 | 11 | 3 | 4 | 0.940 |
+| Sharp-MiniCPM5 | old (s2) | 10 | 9 | 1 | 1 | 0.946 |
+| Sharp-MiniCPM5 | new (s5) | 15 | 15 | 0 | 5 | 0.975 |
+| Total | old → new | 19 → 29 | 17 → 26 | 2 → 3 | 4 → 9 | |
+
+- **Old checks' bad pairs:** LFM's answer that restates its question, and Sharp's "a third sub-layer" for "what
+  sub-layer does the decoder add?". LFM wrote the restating question again in `s5` and the new checks rejected it;
+  Sharp did not write the other one again.
+- **New checks, LFM:** one conflation (the "modification" to decoder self-attention is described as the offset
+  embeddings, not the masking), one question answered with the wrong fact ("what are the positional encodings used?"
+  answered with their dimension), and one misreading ("composed of learned and fixed choices"). None can be caught
+  by the rules here. One good pair was rejected: "1/√d_k" for "divide by √d_k".
+- **New checks, Sharp:** all 15 accepted pairs are fine; the 5 rejections are two Pass-2 refusals, a restated
+  question, an invented quote and a "purpose" answer that states no purpose, all correct.
+
+**Net effect:** more good questions (+9 across the two runs), Medium + Hard questions about doubled (mostly Sharp,
+after the why/how keyword rule was dropped), grounding up, stored quotes now verbatim, and wrong or weak pairs about
+flat in number (2 → 3). It is not zero, and it is not proof of better quality: single runs, five chunks, one
+labeller, and the LFM run shows a failure type (conflating two facts) that verification of this kind cannot see.
+Bloom-level control, the reasoning budget and every judge gave no gain and were not adopted.
+
 ## Recommendation
 
-- **`fewshot` is now the default** (`QP_PROMPT_SET`); `baseline` stays available and is pinned by a
-  golden test.
-- Use **Sharp-MiniCPM5** when quality matters and **LFM2.5** for quick iteration.
-- Follow-ups worth doing: repeat the top three cells (Sharp/`fewshot`, Sharp/`grounded`,
-  LFM/`fewshot`) 2–3 times to measure variance; try a reasoning budget on them; test the why/how
-  validator rule (relaxed or checked against the quote) and find out why Hard questions are missing.
+- **`fewshot` is the default** (`QP_PROMPT_SET`); `baseline` stays available and is pinned by a golden test.
+- **The new verifier is on** for prose chunks; there is no LLM judge (no judge helped, see above).
+- Use **Sharp-MiniCPM5** when quality matters and **LFM2.5** for quick iteration; LFM still writes conflated answers.
+- **Not tried, and the most likely next lever:** a larger generator. `~/models` also holds `LFM2.5-8B-A1B` and
+  `deepanalyze-8b` (both about 5 GB, within the 8B limit) and the Spark-X2.5-4B models; the conflation errors look
+  like a capacity limit of 2–3B models. Also untested: MiniCheck, and a judge-by-generator table to separate
+  self-grading bias from a weak judge.
+- Repeat the top cells 2–3 times to measure run-to-run variance before trusting differences of one or two questions.
 
 ## Reproducing
 
 ```
-uv run python evals/eval_enrichment.py run --models sharp-minicpm5 --prompts fewshot --budgets 0 --tag s2
+uv run python evals/eval_enrichment.py run --models sharp-minicpm5 --prompts fewshot --budgets 0 --tag s5 --verifier new
 uv run python evals/eval_enrichment.py report
+uv run python evals/eval_verifier.py                       # old vs new checks on the gold set
+uv run python evals/eval_judges.py score --model hhem      # then: eval_judges.py report
 ```
 
 A 300 s GPU cooldown runs between runs by default (`--cooldown 0` to disable).
