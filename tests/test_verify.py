@@ -4,7 +4,7 @@ wiring in EnrichmentManager. No models are loaded (the bge helpers are passed in
 import pytest
 from conftest import seed_file
 from llm_stub import StubLLM
-from qp_pipeline import verify
+from qp_pipeline import Enricher, verify
 from qp_pipeline.Enricher import EnrichmentManager, LLMClient
 from qp_pipeline.verify import VerifyConfig, locate_quote
 
@@ -152,3 +152,20 @@ def test_the_stored_quote_is_the_verbatim_chunk_text(db, monkeypatch):
     fid = _run(db, verifier=checker)
     assert checker.calls and checker.calls[0][2] == "VERBATIM CHUNK TEXT"
     assert [q["source_quote"] for q in db.get_questions_for_file(fid)] == ["VERBATIM CHUNK TEXT"]
+
+
+def test_the_validator_is_built_only_when_something_needs_it(db, monkeypatch):
+    built = []
+
+    class Sentinel:
+        def __init__(self):
+            built.append(1)
+
+        def validate(self, question, answer, chunk, source_quote):
+            return True, ""
+
+    monkeypatch.setattr(Enricher, "AnswerValidator", Sentinel)
+    mgr = EnrichmentManager(db_path=db.db_path, llm=LLMClient("http://localhost:1/v1"), verifier=Verdicts())
+    assert built == []  # prose-only runs never pay for the lexical / bge / NLI models
+    assert mgr.validator is mgr.validator
+    assert built == [1]

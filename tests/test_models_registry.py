@@ -173,8 +173,10 @@ def test_two_generate_runs_do_not_reload(fake_st, tmp_path, monkeypatch):
 
     bi, ce = fake_st
     monkeypatch.setattr(Enricher, "DB_PATH", str(tmp_path / "e.db"))
-    for _ in range(3):
-        Enricher.EnrichmentManager()
+    managers = [Enricher.EnrichmentManager() for _ in range(3)]
+    assert len(bi.instances) == 0 and len(ce.instances) == 0  # a prose-only run loads no model up front
+    for m in managers:
+        m.validator  # what the first math chunk does
     assert len(bi.instances) == 1 and len(ce.instances) == 1
 
 

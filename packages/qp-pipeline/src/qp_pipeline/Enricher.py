@@ -567,8 +567,16 @@ class EnrichmentManager:
         logger.info("🚀 Starting Optimized Two-Pass Pipeline...")
         self.db = DBManager(db_path or DB_PATH)
         self.llm = llm or LLMClient(LLAMA_API_URL)
-        self.validator = validator or AnswerValidator()
+        self._validator = validator  # built on first use: prose chunks never need it
         self.verifier = verifier or (validator if validator is not None else verify.PairVerifier())
+
+    @property
+    def validator(self) -> "AnswerValidator":
+        """The lexical → bge → NLI validator, used for math chunks. Loading its models is deferred so a
+        run over prose only never pays for it."""
+        if self._validator is None:
+            self._validator = AnswerValidator()
+        return self._validator
 
     def _process_chunk(self, chunk: Dict, context_str: str) -> Tuple[bool, str]:
         """
