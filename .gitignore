@@ -11,3 +11,4 @@ Qwen3-ASR-0.6B/
 # Virtual environments
 .venv
 .python-version
+data/.jwt_secret

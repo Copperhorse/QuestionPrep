@@ -33,6 +33,8 @@ self.addEventListener("fetch", (e) => {
   if (url.pathname.endsWith(".mjs")) {
     return; // Don't call e.respondWith — let browser fetch normally
   }
+  // Never cache or intercept API calls: responses are per-user and auth-gated
+  if (url.pathname.startsWith("/api/")) return;
   if (url.pathname.endsWith(".wasm")) {
     e.respondWith(
       caches.open("stresscheck-wasm-v1").then((cache) =>

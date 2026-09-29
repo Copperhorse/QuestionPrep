@@ -100,7 +100,11 @@ else
     fi
 
     # Show whether the GPU is actually being used
-    grep -i -m1 "offloaded" "$LOG_FILE" || echo "ℹ️  No GPU offload line in the log — running on CPU."
+    # (this llama build does not log an "offloaded N/N layers" line, so ask nvidia-smi)
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        VRAM=$(nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader 2>/dev/null | grep "^$SERVER_PID," | head -1)
+        if [ -n "$VRAM" ]; then echo "🎮 llama serve holds VRAM: ${VRAM#*, }"; else echo "ℹ️  llama serve holds no VRAM — running on CPU."; fi
+    fi
 fi
 
 # 5. Run Python enrichment via uv
