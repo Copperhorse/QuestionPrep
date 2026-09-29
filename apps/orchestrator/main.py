@@ -104,6 +104,18 @@ HEALTH_INTERVAL = 3  # seconds
 MAX_UPLOAD_BYTES = int(float(os.environ.get("QP_MAX_UPLOAD_MB", "50")) * 1024 * 1024)
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 
+# ---------------- VECTOR INDEX ----------------
+# Nothing on the web path reads Chroma yet (D4); indexing is kept for planned semantic
+# search / retrieval-grounded feedback. Set QP_INDEX_EMBEDDINGS=0 to skip it.
+def _env_flag(name: str, default: bool = True) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw not in ("0", "false", "no", "off")
+
+
+INDEX_EMBEDDINGS = _env_flag("QP_INDEX_EMBEDDINGS")
+
 # ---------------- SESSION CONFIG ----------------
 SESSION_TTL_SECONDS = 1800  # 30 minutes
 
@@ -343,6 +355,7 @@ async def lifespan(app: FastAPI):
     _main_loop = asyncio.get_running_loop()
     logger.info(f"Torch models will run on: {get_device()}")
     asyncio.create_task(_session_pruner())
+    await run_in_threadpool(_retry_pending_deletions)
     await broadcast("[INFO] orchestrator: ✓ QuestionPrep API started")
     logger.info("QuestionPrep API started.")
     yield
@@ -457,6 +470,57 @@ def _get_owned_session(session_id: str, user_id: str) -> InterviewSession:
 
 
 # ==========================================
+# DELETION (Chroma first, then SQLite)
+# ==========================================
+
+
+def _delete_file_everywhere(file_id: str, indexer=None) -> Optional[str]:
+    """
+    Remove a file's embeddings, then its SQLite rows. Chroma goes first so a failure leaves the
+    DB rows in place (and the file recorded in `pending_deletions`) instead of orphan embeddings
+    that still hold the user's text. Returns None on success, else the error text.
+    """
+    try:
+        (indexer or VectorIndexer()).delete_embeddings_for_file(file_id)
+    except Exception as e:
+        attempts = db.record_pending_deletion(file_id, str(e))
+        logger.warning(
+            f"Chroma cleanup failed for {file_id[:8]} (attempt {attempts}); "
+            f"keeping DB rows for a retry: {e}"
+        )
+        return str(e)
+    if not db.delete_file(file_id) and db.get_file_name(file_id) is not None:
+        db.record_pending_deletion(file_id, "database delete failed")
+        return "database delete failed"
+    return None  # delete_file also cleared any pending_deletions row
+
+
+def _retry_pending_deletions() -> int:
+    """Retry files whose earlier Chroma cleanup failed. Never raises. Returns how many finished."""
+    try:
+        pending = db.list_pending_deletions()
+        if not pending:
+            return 0
+        indexer = VectorIndexer()
+    except Exception as e:
+        logger.warning(f"Could not retry pending deletions: {e}")
+        return 0
+    done = 0
+    for row in pending:
+        if _delete_file_everywhere(row["file_id"], indexer) is None:
+            done += 1
+            logger.info(f"Pending deletion completed for {row['file_id'][:8]}")
+    return done
+
+
+def _partial_delete_response(message: str, deleted: List[str], failed: List[str]):
+    return JSONResponse(
+        {"status": "partial", "detail": message, "deleted": deleted, "failed": failed},
+        status_code=207,
+    )
+
+
+# ==========================================
 # BACKGROUND TASKS
 # ==========================================
 
@@ -527,9 +591,12 @@ def run_enrichment_task(file_id: str):
         emit(f"[INFO] enricher: Running LLM enrichment for {file_id[:8]}…")
         EnrichmentManager().enrich_single_file(file_id)
 
-        logger.info(f"Running vector indexing for file {file_id[:8]}…")
-        emit(f"[INFO] enricher: Running vector indexing for {file_id[:8]}…")
-        VectorIndexer().index_file(file_id)
+        if INDEX_EMBEDDINGS:
+            logger.info(f"Running vector indexing for file {file_id[:8]}…")
+            emit(f"[INFO] enricher: Running vector indexing for {file_id[:8]}…")
+            VectorIndexer().index_file(file_id)
+        else:
+            logger.info("Vector indexing disabled (QP_INDEX_EMBEDDINGS=0).")
 
         logger.info(f"Enrichment + indexing complete for file {file_id[:8]}.")
         emit(f"[INFO] enricher: ✓ Enrichment + indexing complete for {file_id[:8]}")
@@ -630,21 +697,31 @@ def delete_user_account(user_id: str, current_user: CurrentUser):
     _require_self(user_id, current_user)
 
     # Remove the user's files (and embeddings) unless another account shares them.
+    deleted: List[str] = []
+    failed: List[str] = []
     try:
         indexer = VectorIndexer()
-        for f in db.get_files_for_user(user_id):
-            fid = f.get("file_id")
-            if fid and len(db.get_users_for_file(fid)) <= 1:
-                try:
-                    indexer.delete_embeddings_for_file(fid)
-                except Exception as e:
-                    logger.warning(f"Chroma cleanup failed for {fid[:8]}: {e}")
-                db.delete_file(fid)
     except Exception as e:
-        logger.warning(f"File cleanup during account deletion failed: {e}")
+        logger.warning(f"Chroma unavailable during account deletion: {e}")
+        indexer = None
+    for f in db.get_files_for_user(user_id):
+        fid = f.get("file_id")
+        if fid and len(db.get_users_for_file(fid)) <= 1:
+            err = _delete_file_everywhere(fid, indexer)
+            (failed if err else deleted).append(fid)
+
+    if failed:
+        # Keep the account so nothing is orphaned and the user can simply retry.
+        return _partial_delete_response(
+            "Some files could not be fully removed (vector store unavailable). "
+            "Your account was NOT deleted; try again shortly.",
+            deleted,
+            failed,
+        )
 
     if not db.delete_user(user_id):
         raise HTTPException(status_code=500, detail="Failed to delete account.")
+    _retry_pending_deletions()
     return {"status": "success", "message": "Account deleted successfully."}
 
 
@@ -776,31 +853,45 @@ def list_user_files(current_user: CurrentUser):
 def delete_file(file_id: str, current_user: CurrentUser):
     _require_file_owner(current_user, file_id)
 
-    try:
-        indexer = VectorIndexer()
-        indexer.delete_embeddings_for_file(file_id)
-    except Exception as e:
-        logger.warning(f"Chroma cleanup failed for {file_id[:8]}: {e}")
-
-    deleted = db.delete_file(file_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="File not found")
+    err = _delete_file_everywhere(file_id)
+    if err:
+        return JSONResponse(
+            {
+                "detail": "Could not remove this file's embeddings, so the file was kept. "
+                "It will be retried automatically; you can also try again.",
+                "failed": [file_id],
+            },
+            status_code=502,
+        )
+    _retry_pending_deletions()
     return {"message": "File and embeddings deleted successfully"}
 
 
 @app.delete("/api/files/all/{user_id}")
 def delete_all_user_files(user_id: str, current_user: CurrentUser):
     _require_self(user_id, current_user)
-    files = db.get_files_for_user(user_id)
-    indexer = VectorIndexer()
-    for f in files:
+    try:
+        indexer = VectorIndexer()
+    except Exception as e:
+        logger.warning(f"Chroma unavailable during bulk delete: {e}")
+        indexer = None
+
+    deleted: List[str] = []
+    failed: List[str] = []
+    for f in db.get_files_for_user(user_id):
         fid = f.get("file_id") or f.get("id")
         if fid:
-            try:
-                indexer.delete_embeddings_for_file(fid)
-            except Exception as e:
-                logger.warning(f"Chroma cleanup failed for {fid[:8]}: {e}")
-            db.delete_file(fid)
+            err = _delete_file_everywhere(fid, indexer)
+            (failed if err else deleted).append(fid)
+
+    if failed:
+        return _partial_delete_response(
+            f"{len(failed)} file(s) could not be fully removed and were kept; "
+            "they will be retried automatically.",
+            deleted,
+            failed,
+        )
+    _retry_pending_deletions()
     return {"status": "success", "message": "All files deleted."}
 
 

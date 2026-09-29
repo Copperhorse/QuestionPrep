@@ -228,6 +228,16 @@ class DBManager:
                     UNIQUE(user_id, file_id)
                 )
             """)
+            # Files whose Chroma embeddings could not be removed. Their DB rows are kept
+            # until the embeddings are gone, then removed by a retry.
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS pending_deletions (
+                    file_id    TEXT PRIMARY KEY,
+                    attempts   INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    updated_at TEXT
+                )
+            """)
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS session_results (
                     session_id TEXT PRIMARY KEY,
@@ -563,6 +573,36 @@ class DBManager:
             self.logger.error(f"get_chunk_ids_for_file failed: {e}")
             return []
 
+    def record_pending_deletion(self, file_id: str, error: str) -> int:
+        """Note that `file_id` could not be fully deleted. Returns the attempt count so far."""
+        now = pd.Timestamp.now().isoformat()
+        with self._connection() as con:
+            con.execute(
+                """
+                INSERT INTO pending_deletions (file_id, attempts, last_error, updated_at)
+                VALUES (?, 1, ?, ?)
+                ON CONFLICT(file_id) DO UPDATE SET
+                    attempts = attempts + 1, last_error = excluded.last_error,
+                    updated_at = excluded.updated_at
+                """,
+                (file_id, str(error)[:500], now),
+            )
+            return con.execute(
+                "SELECT attempts FROM pending_deletions WHERE file_id = ?", (file_id,)
+            ).fetchone()["attempts"]
+
+    def list_pending_deletions(self) -> List[Dict[str, Any]]:
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT file_id, attempts, last_error, updated_at FROM pending_deletions "
+                "ORDER BY updated_at"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_pending_deletion(self, file_id: str) -> None:
+        with self._connection() as con:
+            con.execute("DELETE FROM pending_deletions WHERE file_id = ?", (file_id,))
+
     def delete_file(self, file_id: str) -> bool:
         """
         Delete a file and all its cascaded data.
@@ -572,6 +612,7 @@ class DBManager:
         try:
             with self._connection() as con:
                 con.execute("DELETE FROM user_files WHERE file_id = ?", (file_id,))
+                con.execute("DELETE FROM pending_deletions WHERE file_id = ?", (file_id,))
 
                 chunk_rows = con.execute(
                     "SELECT chunk_id FROM chunks WHERE file_id = ?", (file_id,)
@@ -612,6 +653,7 @@ class DBManager:
         try:
             with self._connection() as con:
                 con.execute("DELETE FROM user_files")
+                con.execute("DELETE FROM pending_deletions")
                 con.execute("DELETE FROM chunk_enrichments")
                 con.execute("DELETE FROM chunk_questions")
                 con.execute("DELETE FROM chunk_rejections")

@@ -17,6 +17,7 @@ atexit.register(shutil.rmtree, _TEST_DATA_DIR, ignore_errors=True)
 os.environ["QP_DATA_DIR"] = _TEST_DATA_DIR
 os.environ["QP_JWT_SECRET"] = "test-secret-not-for-production"
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")  # chromadb: no network calls from tests
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
@@ -142,12 +143,26 @@ def seed_file(
 
 
 class FakeIndexer:
-    """Replaces qp_pipeline.Embedder.VectorIndexer inside main."""
+    """Replaces qp_pipeline.Embedder.VectorIndexer inside main.
+
+    fail_for: file ids whose delete raises. construct_error: makes VectorIndexer() itself raise.
+    db_state_at_delete: {file_id: file_name-or-None} as seen in SQLite at the moment Chroma was asked
+    to delete, to prove Chroma is touched before SQLite.
+    """
 
     deleted: list[str] = []
     fail_for: set[str] = set()
+    construct_error: Exception | None = None
+    db_state_at_delete: dict = {}
+    main = None  # set by app_env
+
+    def __init__(self, *a, **k):
+        if FakeIndexer.construct_error:
+            raise FakeIndexer.construct_error
 
     def delete_embeddings_for_file(self, file_id):
+        if FakeIndexer.main is not None:
+            FakeIndexer.db_state_at_delete[file_id] = FakeIndexer.main.db.get_file_name(file_id)
         if file_id in FakeIndexer.fail_for:
             raise RuntimeError("chroma unavailable")
         FakeIndexer.deleted.append(file_id)
@@ -176,6 +191,9 @@ def app_env(main_mod, tmp_path, monkeypatch, fake_models):
     monkeypatch.setattr(main, "VectorIndexer", FakeIndexer)
     FakeIndexer.deleted = []
     FakeIndexer.fail_for = set()
+    FakeIndexer.construct_error = None
+    FakeIndexer.db_state_at_delete = {}
+    FakeIndexer.main = main
     for state in (
         main.active_sessions,
         main._session_last_active,

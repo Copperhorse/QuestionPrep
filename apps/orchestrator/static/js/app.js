@@ -488,7 +488,12 @@ document.addEventListener("DOMContentLoaded", () => {
       ) {
         try {
           const res = await fetch(`/api/users/${userId}`, { method: "DELETE" });
-          if (res.ok) {
+          if (res.status === 207) {
+            // Some files could not be fully removed, so the account was kept.
+            const data = await res.json();
+            notify("Account not deleted", data.detail, "warning");
+            fetchUserFiles();
+          } else if (res.ok) {
             ["qp_token", "qp_user_id", "qp_session_id", "qp_session_file"].forEach(
               (k) => localStorage.removeItem(k),
             );
@@ -515,7 +520,11 @@ document.addEventListener("DOMContentLoaded", () => {
           const res = await fetch(`/api/files/all/${userId}`, {
             method: "DELETE",
           });
-          if (res.ok) {
+          if (res.status === 207) {
+            const data = await res.json();
+            notify("Some files kept", data.detail, "warning");
+            fetchUserFiles();
+          } else if (res.ok) {
             notify("Success", "All files deleted.", "success");
             fetchUserFiles();
             if (drawer) drawer.classList.remove("drawer-open");
