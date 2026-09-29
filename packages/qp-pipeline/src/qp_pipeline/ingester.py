@@ -149,7 +149,7 @@ def batch_process(db_path=None):
             success_count += 1
             print(f"✅ Successfully processed (file_id={file_id[:8]}).")
         else:
-            print(f"⚠️ Skipped or failed.")
+            print("⚠️ Skipped or failed.")
 
     print(
         f"\n{'=' * 30}\nBATCH COMPLETE\nSuccess: {success_count}/{len(files)}\n{'=' * 30}"

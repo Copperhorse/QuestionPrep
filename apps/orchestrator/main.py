@@ -73,7 +73,8 @@ logger = logging.getLogger("orchestrator")
 # ---------------- PATH SETUP ----------------
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BASE_DIR.parents[1]
-DATA_DIR = PROJECT_ROOT / "data"
+# QP_DATA_DIR lets tests (and other deployments) keep the DB, secret and logs elsewhere.
+DATA_DIR = Path(os.environ.get("QP_DATA_DIR") or PROJECT_ROOT / "data")
 DB_PATH = DATA_DIR / "rag_staging.db"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)

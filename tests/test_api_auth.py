@@ -1,0 +1,159 @@
+import re
+
+import pytest
+from fastapi.routing import APIRoute
+from qp_core.auth import create_token
+
+# Routes that are intentionally reachable without a token. Anything else under /api must 401.
+PUBLIC_API = {
+    ("GET", "/api/status"),
+    ("GET", "/api/events"),  # SSE; scoped/authenticated in task 2.7
+    ("POST", "/api/auth/signup"),
+    ("POST", "/api/auth/login"),
+}
+
+
+def _api_routes(main):
+    for route in main.app.routes:
+        if isinstance(route, APIRoute) and route.path.startswith("/api/"):
+            for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+                yield method, route.path
+
+
+def _concrete(path: str) -> str:
+    return re.sub(r"\{[^}]+\}", "some-id", path)
+
+
+def test_the_route_inventory_is_not_empty(app_env):
+    routes = set(_api_routes(app_env))
+    assert len(routes) >= 15
+    assert PUBLIC_API <= routes  # the allowlist can't silently rot
+
+
+def test_every_protected_route_rejects_anonymous_requests(app_env, client):
+    """Enumerates the real router, so a newly added route is covered automatically."""
+    failures = []
+    for method, path in _api_routes(app_env):
+        if (method, path) in PUBLIC_API:
+            continue
+        resp = client.request(method, _concrete(path), json={})
+        if resp.status_code != 401:
+            failures.append(f"{method} {path} -> {resp.status_code}")
+        assert resp.headers.get("www-authenticate") == "Bearer" or resp.status_code != 401
+    assert not failures, "routes reachable without a token:\n" + "\n".join(failures)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        {"Authorization": "Bearer mock-jwt-token"},  # the pre-Phase-1 token still sitting in browsers
+        {"Authorization": "Bearer "},
+        {"Authorization": "Bearer"},
+        {"Authorization": "Basic dXNlcjpwYXNz"},
+        {"Authorization": "token abc"},
+        {"Authorization": "Bearer a.b.c"},
+    ],
+)
+def test_malformed_credentials_are_rejected(client, header):
+    assert client.get("/api/files", headers=header).status_code == 401
+
+
+def test_expired_token_is_rejected(app_env, client, users):
+    uid, _ = users.create("alice")
+    token = create_token(uid, app_env.JWT_SECRET, ttl=-5)
+    assert client.get("/api/files", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_token_signed_with_another_secret_is_rejected(app_env, client, users):
+    uid, _ = users.create("alice")
+    token = create_token(uid, b"someone-elses-secret")
+    assert client.get("/api/files", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_token_for_a_deleted_account_is_rejected(app_env, client, users):
+    uid, headers = users.create("alice")
+    assert client.get("/api/files", headers=headers).status_code == 200
+    assert app_env.db.delete_user(uid)
+    assert client.get("/api/files", headers=headers).status_code == 401
+
+
+def test_bearer_scheme_is_case_insensitive(client, users):
+    _, headers = users.create("alice")
+    lowered = {"Authorization": headers["Authorization"].replace("Bearer", "bearer")}
+    assert client.get("/api/files", headers=lowered).status_code == 200
+
+
+def test_public_routes_stay_public(client):
+    assert client.get("/api/status").status_code == 200
+    for page in ("/", "/login", "/profile", "/interview", "/session", "/companion", "/sw.js"):
+        assert client.get(page).status_code == 200, page
+
+
+def test_status_does_not_leak_user_data(client):
+    body = client.get("/api/status").json()
+    assert set(body) == {"llm_server_running", "active_enrichments", "sessions_with_asr", "active_sessions"}
+
+
+# --------------------------------------------------------------- signup / login
+
+
+def _signup(client, name="alice", pw="a-good-password"):
+    return client.post("/api/auth/signup", json={"username": name, "email": f"{name}@example.com", "password": pw})
+
+
+def _login(client, name="alice", pw="a-good-password"):
+    return client.post("/api/auth/login", json={"username": name, "password": pw})
+
+
+def test_signup_login_and_profile_flow(client):
+    assert _signup(client).status_code == 200
+    res = _login(client)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["user"]["username"] == "alice" and "password_hash" not in body["user"]
+    prof = client.get("/api/auth/profile", headers={"Authorization": f"Bearer {body['token']}"})
+    assert prof.status_code == 200 and prof.json()["profile"]["user_id"] == body["user"]["user_id"]
+
+
+def test_duplicate_signup_is_rejected(client):
+    assert _signup(client).status_code == 200
+    assert _signup(client).status_code == 400
+
+
+def test_login_failures_are_indistinguishable(client):
+    _signup(client)
+    wrong_pw = _login(client, pw="nope")
+    no_user = _login(client, name="ghost", pw="nope")
+    assert wrong_pw.status_code == no_user.status_code == 401
+    assert wrong_pw.json() == no_user.json()
+
+
+def test_token_is_bound_to_the_user_who_logged_in(client):
+    _signup(client, "alice")
+    _signup(client, "bob")
+    tok = _login(client, "alice").json()["token"]
+    prof = client.get("/api/auth/profile", headers={"Authorization": f"Bearer {tok}"}).json()["profile"]
+    assert prof["username"] == "alice"
+
+
+def test_login_is_rate_limited(app_env, client, monkeypatch):
+    monkeypatch.setattr(app_env.limiter, "enabled", True)
+    app_env.limiter.reset()
+    try:
+        _signup(client)
+        codes = [_login(client, pw="wrong").status_code for _ in range(12)]
+    finally:
+        app_env.limiter.reset()
+    assert codes[:9] == [401] * 9  # signup used none of the login budget; 10/min allowed
+    assert 429 in codes
+    assert codes.index(429) <= 10
+
+
+def test_signup_is_rate_limited(app_env, client, monkeypatch):
+    monkeypatch.setattr(app_env.limiter, "enabled", True)
+    app_env.limiter.reset()
+    try:
+        codes = [_signup(client, f"user{i}").status_code for i in range(7)]
+    finally:
+        app_env.limiter.reset()
+    assert codes[:5] == [200] * 5 and codes[5:] == [429, 429]

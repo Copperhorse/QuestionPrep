@@ -12,3 +12,4 @@ Qwen3-ASR-0.6B/
 .venv
 .python-version
 data/.jwt_secret
+evals/results/
