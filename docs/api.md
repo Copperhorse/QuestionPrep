@@ -13,10 +13,10 @@ The live OpenAPI schema is at `/docs` when the server runs.
 
 | Method & path | Auth | Notes |
 |---|---|---|
-| `POST /api/auth/signup` | – | `{username, email, password}`; 5/min per IP |
-| `POST /api/auth/login` | – | `{username, password}` → `{token, user}`; 10/min per IP |
+| `POST /api/auth/signup` | – | `{username, email, password}`; `username` is a unique display name, `email` is validated and stored lower-case and unique (case-insensitive); `400` if either exists, `422` if the email is malformed; 5/min per IP |
+| `POST /api/auth/login` | – | **`{email, password}`** (case- and whitespace-insensitive email) → `{token, user}`; `401 Invalid email or password` for both unknown email and wrong password; 10/min per IP |
 | `GET /api/auth/profile` | ✓ | current user |
-| `PUT /api/users/{user_id}/email` | ✓ self | `{new_email}`; `409` if taken |
+| `PUT /api/users/{user_id}/email` | ✓ self | `{new_email}`; this is the login address; `422` if malformed, `409` if taken |
 | `DELETE /api/users/{user_id}` | ✓ self | deletes files, embeddings, results; `207` (account kept) if some embeddings could not be removed |
 
 ## Files and question generation

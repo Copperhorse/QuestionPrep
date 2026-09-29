@@ -10,6 +10,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -47,7 +48,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.responses import Response as PlainResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # ---------------- INTERNAL IMPORTS ----------------
 from qp_core import models
@@ -447,15 +448,31 @@ templates = Jinja2Templates(directory=BASE_DIR / "templates")
 # ==========================================
 
 
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _clean_email(value: str) -> str:
+    email = DBManager.normalize_email(value)
+    if len(email) > 254 or not _EMAIL_RE.match(email):
+        raise ValueError("Enter a valid email address")
+    return email
+
+
 class SignupRequest(BaseModel):
     username: str
     email: str
     password: str
 
+    _valid_email = field_validator("email")(_clean_email)
+
 
 class LoginRequest(BaseModel):
-    username: str
+    """Sign in with the account's email address and password."""
+
+    email: str
     password: str
+
+
 
 
 class EvaluateRequest(BaseModel):
@@ -478,6 +495,8 @@ class TTSRequest(BaseModel):
 
 class EmailUpdateRequest(BaseModel):
     new_email: str
+
+    _valid_email = field_validator("new_email")(_clean_email)
 
 
 # ==========================================
@@ -802,14 +821,14 @@ def signup(request: Request, user: SignupRequest):
 @app.post("/api/auth/login")
 @limiter.limit("10/minute")
 def login(request: Request, creds: LoginRequest):
-    db_user = db.get_user_by_username(creds.username)
-    if not db.verify_password(creds.username, creds.password):
+    db_user = db.get_user_by_email(creds.email)
+    if not db_user or not db.verify_password(creds.email, creds.password):
         if not db_user:
             # Burn the same hashing time so response time doesn't reveal
-            # whether the username exists.
+            # whether the email is registered.
             DBManager._hash_password(creds.password)
-        # One message for "no such user" and "wrong password".
-        raise HTTPException(status_code=401, detail="Invalid username or password")
+        # One message for "no such account" and "wrong password".
+        raise HTTPException(status_code=401, detail="Invalid email or password")
     return {"token": create_token(db_user["user_id"], JWT_SECRET), "user": db_user}
 
 

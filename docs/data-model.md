@@ -9,7 +9,7 @@ WAL mode, foreign keys on.
 
 | Table | Purpose | Key columns |
 |---|---|---|
-| `users` | accounts | `user_id`, unique `username` / `email`, `password_hash` (`salt:pbkdf2`) |
+| `users` | accounts | `user_id`, unique `username` (display name) and `email` (the login; stored lower-case, compared with `LOWER()` so legacy mixed-case rows still work), `password_hash` (`salt:pbkdf2`) |
 | `files` | one row per ingested document | `file_id`, `file_name`, `simhash`, `sha256`, `content_length` |
 | `user_files` | which user owns which file | unique (`user_id`, `file_id`) |
 | `chunks` | Markdown chunks | `chunk_id`, `file_id`, `chunk_index`, `content`, `content_type`, `should_use`, `quality_score`, prev/next ids |

@@ -303,16 +303,33 @@ class DBManager:
     # B01: USER MANAGEMENT (with password)
     # =========================================================
 
+    @staticmethod
+    def normalize_email(email: str) -> str:
+        """Emails are the login identifier, so store and compare them trimmed and lower-case."""
+        return (email or "").strip().lower()
+
+    def _email_taken(self, con, email: str, except_user_id: Optional[str] = None) -> bool:
+        # LOWER() also catches legacy rows that were stored with capitals.
+        row = con.execute(
+            "SELECT user_id FROM users WHERE LOWER(email) = ?", (email,)
+        ).fetchone()
+        return bool(row) and row["user_id"] != except_user_id
+
     def create_user(self, username: str, email: str, password: str) -> Optional[str]:
         """
         B01: Create a new user. The plaintext password is hashed before storage.
+        The email (normalised to lower-case) is the login identifier and must be unique.
         Returns user_id on success, None on duplicate username/email.
         """
+        email = self.normalize_email(email)
         user_id = self._id_gen.generate_file_id()
         now = pd.Timestamp.now().isoformat()
         pw_hash = self._hash_password(password)
         try:
             with self._connection() as con:
+                if self._email_taken(con, email):
+                    self.logger.error(f"Failed to create user '{username}': email already exists")
+                    return None
                 con.execute(
                     """
                     INSERT INTO users (user_id, username, email, password_hash, created_at)
@@ -331,15 +348,16 @@ class DBManager:
             self.logger.error(f"create_user failed: {e}")
             return None
 
-    def verify_password(self, username: str, password: str) -> bool:
+    def verify_password(self, email: str, password: str) -> bool:
         """
-        B01: Verify a login attempt. Returns True if the password matches.
+        B01: Verify a login attempt by email + password. Returns True if it matches.
         Uses constant-time comparison to prevent timing attacks.
         """
         try:
             with self._connection() as con:
                 row = con.execute(
-                    "SELECT password_hash FROM users WHERE username = ?", (username,)
+                    "SELECT password_hash FROM users WHERE LOWER(email) = ?",
+                    (self.normalize_email(email),),
                 ).fetchone()
             if not row or not row["password_hash"]:
                 return False
@@ -347,6 +365,19 @@ class DBManager:
         except Exception as e:
             self.logger.error(f"verify_password failed: {e}")
             return False
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        """Returns user record WITHOUT password_hash for safety."""
+        try:
+            with self._connection() as con:
+                row = con.execute(
+                    "SELECT user_id, username, email, created_at FROM users WHERE LOWER(email) = ?",
+                    (self.normalize_email(email),),
+                ).fetchone()
+            return dict(row) if row else None
+        except Exception as e:
+            self.logger.error(f"get_user_by_email failed: {e}")
+            return None
 
     def get_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
         """Returns user record WITHOUT password_hash for safety."""
@@ -400,8 +431,12 @@ class DBManager:
             return False
 
     def update_user_email(self, user_id: str, new_email: str) -> bool:
+        new_email = self.normalize_email(new_email)
         try:
             with self._connection() as con:
+                if self._email_taken(con, new_email, except_user_id=user_id):
+                    self.logger.error(f"Email {new_email} is already in use.")
+                    return False
                 cur = con.execute(
                     "UPDATE users SET email = ? WHERE user_id = ?", (new_email, user_id)
                 )

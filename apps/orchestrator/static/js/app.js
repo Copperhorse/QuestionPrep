@@ -102,6 +102,12 @@ function showModal(title, body, type = "info") {
   toast(`<strong>${_escHtml(title)}:</strong> ${_escHtml(body)}`, type, 0);
 }
 
+// FastAPI validation errors (422) carry a list of {msg} objects instead of a string.
+function detailText(detail) {
+  if (Array.isArray(detail)) return detail.map((d) => d.msg || String(d)).join("; ");
+  return detail || "Something went wrong.";
+}
+
 function notify(title, body, type = "info") {
   toast(`<strong>${_escHtml(title)}:</strong> ${_escHtml(body)}`, type);
 }
@@ -113,7 +119,7 @@ const loginForm = document.getElementById("login-form");
 if (loginForm) {
   loginForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const username = document.getElementById("login-username").value;
+    const email = document.getElementById("login-email").value.trim();
     const password = document.getElementById("login-password").value;
     const submitBtn = loginForm.querySelector("button[type='submit']");
     const orig = submitBtn.innerText;
@@ -123,7 +129,7 @@ if (loginForm) {
       const response = await fetch(`${API_BASE}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ email, password }),
       });
       const data = await response.json();
       if (response.ok) {
@@ -131,7 +137,7 @@ if (loginForm) {
         localStorage.setItem("qp_user_id", data.user.user_id || data.user.id);
         window.location.href = "/profile";
       } else {
-        notify("Login failed", data.detail, "error");
+        notify("Login failed", detailText(data.detail), "error");
       }
     } catch {
       notify("Network error", "Could not reach the server.", "error");
@@ -170,7 +176,7 @@ if (signupForm) {
         document.getElementById("signup-view").style.display = "none";
         document.getElementById("login-view").style.display = "block";
       } else {
-        notify("Sign up failed", data.detail, "error");
+        notify("Sign up failed", detailText(data.detail), "error");
       }
     } catch {
       notify("Network error", "A network error occurred.", "error");

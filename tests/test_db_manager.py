@@ -21,9 +21,11 @@ def _chunk_ids(db, file_id):
 def test_create_user_and_login(db):
     uid = db.create_user("alice", "alice@example.com", "s3cret-pw")
     assert uid
-    assert db.verify_password("alice", "s3cret-pw") is True
-    assert db.verify_password("alice", "wrong") is False
-    assert db.verify_password("nobody", "s3cret-pw") is False
+    assert db.verify_password("alice@example.com", "s3cret-pw") is True
+    assert db.verify_password("Alice@Example.com ", "s3cret-pw") is True  # case / whitespace insensitive
+    assert db.verify_password("alice@example.com", "wrong") is False
+    assert db.verify_password("nobody@example.com", "s3cret-pw") is False
+    assert db.verify_password("alice", "s3cret-pw") is False  # the username is not a login
 
 
 def test_password_is_hashed_with_unique_salt(db):
@@ -43,7 +45,7 @@ def test_duplicate_username_or_email_returns_none(db):
 
 def test_user_lookups_never_expose_the_hash(db):
     uid = db.create_user("alice", "alice@example.com", "pw")
-    for user in (db.get_user_by_id(uid), db.get_user_by_username("alice"), db.list_users()[0]):
+    for user in (db.get_user_by_id(uid), db.get_user_by_username("alice"), db.get_user_by_email("ALICE@example.com"), db.list_users()[0]):
         assert user["username"] == "alice"
         assert "password_hash" not in user
     assert db.get_user_by_id("missing") is None
@@ -359,3 +361,18 @@ def test_existing_database_without_sha256_is_migrated(tmp_path):
     assert row["file_id"] == "old" and row["sha256"] is None  # old rows keep working
     assert migrated.save_file_metadata("new", "new.pdf", "0" * 16, {}, 1, sha256="abc")
     DBManager(path)  # second start is a no-op
+
+
+def test_emails_are_stored_lower_case_and_unique_regardless_of_case(db):
+    assert db.create_user("a", "  Mixed@Example.COM ", "pw")
+    assert db.get_user_by_username("a")["email"] == "mixed@example.com"
+    assert db.create_user("b", "MIXED@example.com", "pw") is None
+    assert db.get_user_by_email("nobody@example.com") is None
+
+
+def test_update_email_normalises_and_checks_case_insensitively(db):
+    a, _ = db.create_user("a", "a@x.com", "pw"), db.create_user("b", "b@x.com", "pw")
+    assert db.update_user_email(a, "B@X.COM") is False  # taken by b
+    assert db.update_user_email(a, "A@X.com") is True  # own address in another case is fine
+    assert db.update_user_email(a, " New@X.com ") is True
+    assert db.get_user_by_id(a)["email"] == "new@x.com"

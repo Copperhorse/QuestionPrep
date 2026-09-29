@@ -107,7 +107,7 @@ def _signup(client, name="alice", pw="a-good-password"):
 
 
 def _login(client, name="alice", pw="a-good-password"):
-    return client.post("/api/auth/login", json={"username": name, "password": pw})
+    return client.post("/api/auth/login", json={"email": f"{name}@example.com", "password": pw})
 
 
 def test_signup_login_and_profile_flow(client):
@@ -130,7 +130,67 @@ def test_login_failures_are_indistinguishable(client):
     wrong_pw = _login(client, pw="nope")
     no_user = _login(client, name="ghost", pw="nope")
     assert wrong_pw.status_code == no_user.status_code == 401
-    assert wrong_pw.json() == no_user.json()
+    assert wrong_pw.json() == no_user.json() == {"detail": "Invalid email or password"}
+
+
+def test_login_uses_the_email_not_the_username(client):
+    _signup(client, "alice")
+    by_email = client.post("/api/auth/login", json={"email": "alice@example.com", "password": "a-good-password"})
+    assert by_email.status_code == 200
+    # the username is only a display name now
+    assert client.post("/api/auth/login", json={"username": "alice", "password": "a-good-password"}).status_code == 422
+    assert client.post("/api/auth/login", json={"email": "alice", "password": "a-good-password"}).status_code == 401
+
+
+@pytest.mark.parametrize("typed", ["ALICE@example.com", "  alice@example.com  ", "Alice@Example.COM"])
+def test_email_is_case_and_whitespace_insensitive(client, typed):
+    _signup(client, "alice")
+    assert client.post("/api/auth/login", json={"email": typed, "password": "a-good-password"}).status_code == 200
+
+
+def test_signup_stores_the_email_normalised(client, app_env):
+    client.post("/api/auth/signup", json={"username": "alice", "email": "  Alice@Example.COM ", "password": "pw-alice-123"})
+    assert app_env.db.get_user_by_username("alice")["email"] == "alice@example.com"
+
+
+def test_same_email_in_another_case_cannot_register_twice(client):
+    assert client.post("/api/auth/signup", json={"username": "a1", "email": "same@example.com", "password": "pw-12345678"}).status_code == 200
+    assert client.post("/api/auth/signup", json={"username": "a2", "email": "SAME@example.com", "password": "pw-12345678"}).status_code == 400
+
+
+@pytest.mark.parametrize("bad", ["", "alice", "alice@", "@example.com", "a b@example.com", "alice@example", "x" * 250 + "@example.com"])
+def test_signup_rejects_invalid_emails(client, bad):
+    res = client.post("/api/auth/signup", json={"username": "alice", "email": bad, "password": "pw-alice-123"})
+    assert res.status_code == 422
+
+
+def test_email_can_be_changed_and_is_then_the_login(client, app_env):
+    _signup(client, "alice")
+    token = _login(client).json()
+    headers = {"Authorization": f"Bearer {token['token']}"}
+    uid = token["user"]["user_id"]
+    assert client.put(f"/api/users/{uid}/email", headers=headers, json={"new_email": "New.Address@Example.com"}).status_code == 200
+    assert client.post("/api/auth/login", json={"email": "new.address@example.com", "password": "a-good-password"}).status_code == 200
+    assert _login(client).status_code == 401  # the old address no longer works
+
+
+def test_email_change_rejects_invalid_and_taken_addresses(client):
+    _signup(client, "alice")
+    _signup(client, "bob")
+    token = _login(client, "alice").json()
+    headers = {"Authorization": f"Bearer {token['token']}"}
+    uid = token["user"]["user_id"]
+    assert client.put(f"/api/users/{uid}/email", headers=headers, json={"new_email": "nope"}).status_code == 422
+    assert client.put(f"/api/users/{uid}/email", headers=headers, json={"new_email": "BOB@example.com"}).status_code == 409
+
+
+def test_legacy_mixed_case_emails_can_still_log_in(client, app_env):
+    """Accounts created before emails were normalised may be stored with capitals."""
+    uid = app_env.db.create_user("legacy", "legacy@example.com", "pw-legacy-123")
+    with app_env.db._connection() as con:
+        con.execute("UPDATE users SET email = 'Legacy@Example.com' WHERE user_id = ?", (uid,))
+    assert client.post("/api/auth/login", json={"email": "legacy@example.com", "password": "pw-legacy-123"}).status_code == 200
+    assert client.post("/api/auth/signup", json={"username": "other", "email": "LEGACY@example.com", "password": "pw-12345678"}).status_code == 400
 
 
 def test_token_is_bound_to_the_user_who_logged_in(client):
