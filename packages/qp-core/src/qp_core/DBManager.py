@@ -76,6 +76,45 @@ class DBManager:
             self.logger.error(f"Failed to fetch simhashes: {e}")
             return {}
 
+    def get_simhashes_for_user(self, user_id: str) -> Dict[str, str]:
+        """{simhash: file_id} for the files assigned to one user (per-user duplicate scope)."""
+        sql = """
+            SELECT f.simhash, f.file_id
+            FROM files f
+            JOIN user_files uf ON uf.file_id = f.file_id
+            WHERE uf.user_id = ? AND f.simhash IS NOT NULL
+        """
+        try:
+            with self._connection() as con:
+                rows = con.execute(sql, (user_id,)).fetchall()
+                return {row["simhash"]: row["file_id"] for row in rows}
+        except Exception as e:
+            self.logger.error(f"Failed to fetch simhashes for user: {e}")
+            return {}
+
+    def get_file_by_sha256_for_user(
+        self, user_id: str, sha256: str
+    ) -> Optional[Dict[str, Any]]:
+        """The user's existing file with exactly these bytes, if any."""
+        sql = """
+            SELECT f.file_id, f.file_name
+            FROM files f
+            JOIN user_files uf ON uf.file_id = f.file_id
+            WHERE uf.user_id = ? AND f.sha256 = ?
+            ORDER BY f.processed_at
+            LIMIT 1
+        """
+        with self._connection() as con:
+            row = con.execute(sql, (user_id, sha256)).fetchone()
+        return dict(row) if row else None
+
+    def get_file_name(self, file_id: str) -> Optional[str]:
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT file_name FROM files WHERE file_id = ?", (file_id,)
+            ).fetchone()
+        return row["file_name"] if row else None
+
     @contextmanager
     def _connection(self):
         con = sqlite3.connect(self.db_path, timeout=30)
@@ -110,7 +149,8 @@ class DBManager:
                     author TEXT,
                     creation_date TEXT,
                     processed_at TEXT,
-                    content_length INTEGER
+                    content_length INTEGER,
+                    sha256 TEXT
                 )
             """)
             cur.execute("""
@@ -238,12 +278,16 @@ class DBManager:
                 "ALTER TABLE chunk_rejections ADD COLUMN answer_text TEXT",
                 # B01: add password_hash to existing DBs that pre-date this fix
                 "ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''",
+                # 2.2: hash of the uploaded bytes, for exact-duplicate detection per user
+                "ALTER TABLE files ADD COLUMN sha256 TEXT",
             ]:
                 try:
                     cur.execute(migration)
                     self.logger.info(f"Migration applied: {migration}")
                 except sqlite3.OperationalError:
                     pass  # column already exists
+
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_files_sha256 ON files(sha256);")
 
     # =========================================================
     # B01: USER MANAGEMENT (with password)
@@ -725,7 +769,7 @@ class DBManager:
             return False
 
     def save_file_metadata(
-        self, file_id, file_path, simhash, metadata, content_length
+        self, file_id, file_path, simhash, metadata, content_length, sha256=None
     ) -> bool:
         data = {
             "file_id": file_id,
@@ -738,6 +782,7 @@ class DBManager:
             "creation_date": metadata.get("creationDate", ""),
             "processed_at": pd.Timestamp.now().isoformat(),
             "content_length": content_length,
+            "sha256": sha256,
         }
         try:
             with self._connection() as con:

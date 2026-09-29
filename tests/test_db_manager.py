@@ -307,3 +307,55 @@ def test_foreign_keys_are_enforced(db):
             con.execute(
                 "INSERT INTO user_files (user_file_id, user_id, file_id, assigned_at) VALUES ('x','nouser','nofile','t')"
             )
+
+
+# ------------------------------------------------- 2.2: sha256 / per-user duplicates
+
+
+def test_sha256_lookup_is_scoped_to_the_user(db):
+    a, b = db.create_user("a", "a@x.com", "pw"), db.create_user("b", "b@x.com", "pw")
+    fid = seed_file(db, a, "a.pdf")
+    with db._connection() as con:
+        con.execute("UPDATE files SET sha256 = 'abc' WHERE file_id = ?", (fid,))
+    assert db.get_file_by_sha256_for_user(a, "abc") == {"file_id": fid, "file_name": "a.pdf"}
+    assert db.get_file_by_sha256_for_user(b, "abc") is None
+    assert db.get_file_by_sha256_for_user(a, "other") is None
+
+
+def test_sha256_lookup_ignores_unassigned_files(db):
+    a = db.create_user("a", "a@x.com", "pw")
+    db.save_file_metadata("f1", "orphan.pdf", "0" * 16, {}, 1, sha256="abc")
+    assert db.get_file_by_sha256_for_user(a, "abc") is None
+
+
+def test_simhashes_are_listed_per_user(db):
+    a, b = db.create_user("a", "a@x.com", "pw"), db.create_user("b", "b@x.com", "pw")
+    fa = seed_file(db, a, simhash="a" * 16)
+    fb = seed_file(db, b, simhash="b" * 16)
+    assert db.get_simhashes_for_user(a) == {"a" * 16: fa}
+    assert db.get_simhashes_for_user(b) == {"b" * 16: fb}
+    assert set(db.get_all_simhashes()) == {"a" * 16, "b" * 16}
+    assert db.get_simhashes_for_user("nobody") == {}
+
+
+def test_get_file_name(db):
+    fid = seed_file(db, name="x.pdf")
+    assert db.get_file_name(fid) == "x.pdf" and db.get_file_name("missing") is None
+
+
+def test_existing_database_without_sha256_is_migrated(tmp_path):
+    path = str(tmp_path / "old.db")
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE files (file_id TEXT PRIMARY KEY, file_path TEXT, file_name TEXT, simhash TEXT, "
+        "format TEXT, title TEXT, author TEXT, creation_date TEXT, processed_at TEXT, content_length INTEGER)"
+    )
+    con.execute("INSERT INTO files (file_id, file_name, simhash) VALUES ('old', 'old.pdf', 'ff')")
+    con.commit()
+    con.close()
+
+    migrated = DBManager(path)
+    (row,) = migrated.get_all_files()
+    assert row["file_id"] == "old" and row["sha256"] is None  # old rows keep working
+    assert migrated.save_file_metadata("new", "new.pdf", "0" * 16, {}, 1, sha256="abc")
+    DBManager(path)  # second start is a no-op

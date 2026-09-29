@@ -6,11 +6,14 @@ before `main` is imported (a throwaway data dir keeps the real DB and .jwt_secre
 untouched).
 """
 
+import atexit
 import os
+import shutil
 import tempfile
 import zlib
 
 _TEST_DATA_DIR = tempfile.mkdtemp(prefix="qp-test-data-")
+atexit.register(shutil.rmtree, _TEST_DATA_DIR, ignore_errors=True)
 os.environ["QP_DATA_DIR"] = _TEST_DATA_DIR
 os.environ["QP_JWT_SECRET"] = "test-secret-not-for-production"
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -167,6 +170,9 @@ def app_env(main_mod, tmp_path, monkeypatch, fake_models):
     db = DBManager(db_path=str(tmp_path / "api.db"))
     monkeypatch.setattr(main, "db", db)
     monkeypatch.setattr(main, "DB_PATH", tmp_path / "api.db")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setattr(main, "DATA_DIR", data_dir)  # upload temp files land here
     monkeypatch.setattr(main, "VectorIndexer", FakeIndexer)
     FakeIndexer.deleted = []
     FakeIndexer.fail_for = set()
@@ -175,6 +181,7 @@ def app_env(main_mod, tmp_path, monkeypatch, fake_models):
         main._session_last_active,
         main._session_locks,
         main._enriching_files,
+        main._ingesting,
     ):
         state.clear()
     monkeypatch.setattr(main.limiter, "enabled", False)

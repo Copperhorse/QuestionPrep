@@ -5,6 +5,7 @@ uv run uvicorn apps.orchestrator.main:app --reload
 ds"""
 
 import asyncio
+import hashlib
 import logging
 import mimetypes
 import os
@@ -16,7 +17,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Dict, List, Optional, Set
+from typing import Annotated, Dict, List, Optional, Set, Tuple
 
 from fastapi.responses import FileResponse
 
@@ -39,7 +40,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 # At top of main.py, with other fastapi imports:
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.responses import Response as PlainResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -99,6 +100,10 @@ LLAMA_EXTRA_ARGS = shlex.split(os.environ.get("LLAMA_EXTRA_ARGS", ""))
 HEALTH_RETRIES = 60
 HEALTH_INTERVAL = 3  # seconds
 
+# ---------------- UPLOAD LIMITS ----------------
+MAX_UPLOAD_BYTES = int(float(os.environ.get("QP_MAX_UPLOAD_MB", "50")) * 1024 * 1024)
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+
 # ---------------- SESSION CONFIG ----------------
 SESSION_TTL_SECONDS = 1800  # 30 minutes
 
@@ -116,6 +121,7 @@ _tts: Optional[TextToSpeech] = None
 _llm_process: Optional[subprocess.Popen] = None
 _llama_lock = threading.Lock()  # one start/stop at a time
 _enriching_files: Set[str] = set()
+_ingesting: Set[Tuple[str, str]] = set()  # (user_id, sha256) uploads still being processed
 
 _tts_lock = threading.Lock()
 _stt_lock = threading.Lock()
@@ -455,7 +461,7 @@ def _get_owned_session(session_id: str, user_id: str) -> InterviewSession:
 # ==========================================
 
 
-def run_ingestion_task(temp_path: Path, user_id: str):
+def run_ingestion_task(temp_path: Path, user_id: str, sha256: Optional[str] = None):
     fname = temp_path.name.split("_", 1)[-1]
     emit(f"[INFO] ingest: ▶ Ingesting {fname} for user {user_id[:8]}…")
     try:
@@ -465,10 +471,10 @@ def run_ingestion_task(temp_path: Path, user_id: str):
         id_gen = IDGenerator()
         simhash = SimHashHandler()
 
-        existing = db.get_all_simhashes()
-        simhash.load_index_from_data(existing)
+        # Duplicates are judged against this user's own files only.
+        simhash.load_index_from_data(db.get_simhashes_for_user(user_id))
 
-        success, file_id = ingest(
+        result = ingest(
             temp_path,
             db,
             converter,
@@ -476,22 +482,29 @@ def run_ingestion_task(temp_path: Path, user_id: str):
             evaluator,
             id_gen,
             simhash,
-            auto_confirm=True,
+            on_duplicate="skip",
+            sha256=sha256,
         )
 
-        if success and file_id:
-            db.assign_file_to_user(user_id, file_id)
-            logger.info(f"Ingested file {file_id} for user {user_id}")
-            emit(f"[INFO] ingest: ✓ {fname} ingested — file_id {file_id[:8]}")
-        else:
+        if result.ok:
+            db.assign_file_to_user(user_id, result.file_id)
+            logger.info(f"Ingested file {result.file_id} for user {user_id}")
+            emit(f"[INFO] ingest: ✓ {fname} ingested — file_id {result.file_id[:8]}")
+        elif result.status == "duplicate":
+            original = db.get_file_name(result.duplicate_of) or result.duplicate_of[:8]
             emit(
-                f"[WARNING] ingest: ■ {fname} skipped (duplicate or conversion failed)"
+                f"[WARNING] ingest: ■ {fname} not added — near-duplicate of "
+                f"your existing file {original}"
             )
+        else:
+            emit(f"[ERROR] ingest: ✗ {fname} failed — {result.message}")
 
     except Exception as e:
         logger.error(f"Ingestion failed: {e}")
         emit(f"[ERROR] ingest: ✗ Ingestion failed for {fname}: {e}")
     finally:
+        if sha256:
+            _ingesting.discard((user_id, sha256))
         if temp_path.exists():
             temp_path.unlink(missing_ok=True)
 
@@ -650,6 +663,20 @@ def update_user_email(user_id: str, payload: EmailUpdateRequest, current_user: C
 # ==========================================
 
 
+@app.middleware("http")
+async def reject_oversized_uploads(request: Request, call_next):
+    """Refuse a declared-too-large upload before Starlette spools the body to disk."""
+    if request.method == "POST" and request.url.path == "/api/files/ingest":
+        declared = request.headers.get("content-length", "")
+        # + 1 MiB for the multipart envelope
+        if declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES + 1024 * 1024:
+            return JSONResponse(
+                {"detail": f"File too large (limit {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)."},
+                status_code=413,
+            )
+    return await call_next(request)
+
+
 @app.post("/api/files/ingest")
 @limiter.limit("5/minute")
 async def ingest_file(
@@ -660,11 +687,50 @@ async def ingest_file(
 ):
     # .name strips any directory components the client put in the filename.
     safe_name = Path(file.filename or "upload.pdf").name
-    temp_path = DATA_DIR / f"{uuid.uuid4()}_{safe_name}"
-    with open(temp_path, "wb") as f:
-        f.write(await file.read())
 
-    background_tasks.add_task(run_ingestion_task, temp_path, current_user)
+    head = await file.read(5)
+    if head != b"%PDF-":
+        raise HTTPException(400, "Only PDF files are accepted.")
+
+    temp_path = DATA_DIR / f"{uuid.uuid4()}_{safe_name}"
+    digest = hashlib.sha256(head)
+    size = len(head)
+    try:
+        with open(temp_path, "wb") as f:
+            f.write(head)
+            while chunk := await file.read(UPLOAD_CHUNK_BYTES):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        413,
+                        f"File too large (limit {MAX_UPLOAD_BYTES // (1024 * 1024)} MB).",
+                    )
+                digest.update(chunk)
+                await run_in_threadpool(f.write, chunk)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+    sha256 = digest.hexdigest()
+
+    # Exact re-upload by the same user: answer immediately, before any Docling work.
+    existing = await run_in_threadpool(db.get_file_by_sha256_for_user, current_user, sha256)
+    if existing or (current_user, sha256) in _ingesting:
+        temp_path.unlink(missing_ok=True)
+        if existing:
+            return JSONResponse(
+                {
+                    "detail": f"You already uploaded this file as “{existing['file_name']}”.",
+                    "file_id": existing["file_id"],
+                    "file_name": existing["file_name"],
+                },
+                status_code=409,
+            )
+        return JSONResponse(
+            {"detail": "This file is already being processed."}, status_code=409
+        )
+
+    _ingesting.add((current_user, sha256))
+    background_tasks.add_task(run_ingestion_task, temp_path, current_user, sha256)
     return {
         "status": "processing",
         "message": "File uploaded. Ingestion running in background.",

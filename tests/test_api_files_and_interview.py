@@ -18,7 +18,7 @@ def alice(users):
 def test_ingest_hands_the_callers_id_to_the_background_task(app_env, client, alice, monkeypatch):
     uid, headers = alice
     calls = []
-    monkeypatch.setattr(app_env, "run_ingestion_task", lambda path, user_id: calls.append((path, user_id)))
+    monkeypatch.setattr(app_env, "run_ingestion_task", lambda path, user_id, sha256=None: calls.append((path, user_id)))
     res = client.post("/api/files/ingest", headers=headers, files={"file": ("../../etc/notes.pdf", io.BytesIO(b"%PDF-1.7 x"), "application/pdf")})
     assert res.status_code == 200 and res.json()["status"] == "processing"
     (path, user_id), = calls

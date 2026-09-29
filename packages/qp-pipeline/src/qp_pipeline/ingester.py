@@ -5,8 +5,9 @@ ingester.py
 
 import logging
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Literal, Optional
 
 current_file = Path(__file__).resolve()
 project_root = current_file.parents[4]
@@ -29,6 +30,20 @@ def get_default_db_path():
     return project_root / "data" / "rag_staging.db"
 
 
+@dataclass(frozen=True)
+class IngestResult:
+    """Outcome of ingest(). `status` is one of ok | duplicate | failed."""
+
+    status: Literal["ok", "duplicate", "failed"]
+    file_id: Optional[str] = None  # set when status == "ok"
+    duplicate_of: Optional[str] = None  # set when status == "duplicate"
+    message: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "ok"
+
+
 def ingest(
     file_path,
     db_manager,
@@ -37,20 +52,21 @@ def ingest(
     evaluator,
     id_generator,
     simhash_handler,
-    auto_confirm=False,
-) -> Tuple[bool, Optional[str]]:
+    on_duplicate: Literal["ask", "skip"] = "ask",
+    sha256: Optional[str] = None,
+) -> IngestResult:
     """
     Ingest a PDF file through the full pipeline.
 
-    Always returns a (bool, Optional[str]) tuple:
-        (True,  file_id)  — success
-        (False, None)     — failure at any stage
+    Never raises for expected failures; inspect `.status`:
+        ok         file saved, `.file_id` set
+        duplicate  near-duplicate of `.duplicate_of` (SimHash); nothing saved
+        failed     conversion / empty document / DB error; nothing saved
 
-    B05: The old code had three return paths:
-        bare `return False`           → TypeError when caller unpacked (success, file_id)
-        `return True, file_id`        → correct
-        `return False, None`          → correct but inconsistent with first path
-    All paths now consistently return a 2-tuple.
+    on_duplicate: "skip" (web / batch) drops the file; "ask" prompts on stdin (CLI).
+    Which files count as duplicates is decided by whatever `simhash_handler` was loaded
+    with, so callers scope it (the web app loads only the uploading user's files).
+    `sha256` is stored on the file row so exact re-uploads can be caught before conversion.
     """
     file_path = Path(file_path)
 
@@ -59,18 +75,22 @@ def ingest(
         metadata, markdown = converter.process_document(str(file_path))
         if not markdown:
             logger.error(f"Empty markdown for {file_path}")
-            return False, None  # B05: was bare `return False`
+            return IngestResult("failed", message="The document has no extractable text")
     except Exception as e:
         logger.error(f"Conversion failed for {file_path}: {e}")
-        return False, None  # B05: was bare `return False`
+        return IngestResult("failed", message=f"Conversion failed: {e}")
 
     # Step 2: Duplicate Detection
     duplicate_check = simhash_handler.check_duplicate(markdown)
     if duplicate_check["is_duplicate"]:
-        logger.warning(f"Duplicate detected: {file_path}")
-        if not auto_confirm:
-            if input("Continue anyway? (y/n): ").lower() != "y":
-                return False, None  # B05: was bare `return False`
+        original = duplicate_check["duplicate_file_ids"][0]
+        logger.warning(f"Duplicate detected: {file_path} ~ {original}")
+        if on_duplicate == "skip" or input("Continue anyway? (y/n): ").lower() != "y":
+            return IngestResult(
+                "duplicate",
+                duplicate_of=original,
+                message="Near-duplicate of an existing document",
+            )
 
     # Step 3 & 4: ID and Chunking
     file_id = id_generator.generate_file_id()
@@ -92,14 +112,15 @@ def ingest(
             simhash=duplicate_check["simhash"],
             metadata=metadata,
             content_length=len(markdown),
+            sha256=sha256,
         )
         db_manager.save_chunks(file_id=file_id, chunks=evaluated_chunks)
         simhash_handler.add_to_index(file_id, duplicate_check["simhash"])
         logger.info(f"Chunks saved for file {file_id[:8]}")
-        return True, file_id
+        return IngestResult("ok", file_id=file_id)
     except Exception as e:
         logger.error(f"DB Error for {file_path}: {e}")
-        return False, None
+        return IngestResult("failed", message=f"Database error: {e}")
 
 
 def batch_process(db_path=None):
@@ -134,8 +155,7 @@ def batch_process(db_path=None):
     success_count = 0
     for i, file_path in enumerate(files):
         print(f"\n[{i + 1}/{len(files)}] Processing: {file_path.name}")
-        # B05: ingest() now always returns (bool, Optional[str]) — unpack correctly.
-        success, file_id = ingest(
+        result = ingest(
             file_path,
             db_manager,
             converter,
@@ -143,13 +163,15 @@ def batch_process(db_path=None):
             evaluator,
             id_generator,
             simhash_handler,
-            auto_confirm=True,
+            on_duplicate="skip",
         )
-        if success:
+        if result.ok:
             success_count += 1
-            print(f"✅ Successfully processed (file_id={file_id[:8]}).")
+            print(f"✅ Successfully processed (file_id={result.file_id[:8]}).")
+        elif result.status == "duplicate":
+            print(f"⚠️ Skipped: duplicate of {result.duplicate_of[:8]}.")
         else:
-            print("⚠️ Skipped or failed.")
+            print(f"⚠️ Failed: {result.message}")
 
     print(
         f"\n{'=' * 30}\nBATCH COMPLETE\nSuccess: {success_count}/{len(files)}\n{'=' * 30}"
@@ -169,7 +191,7 @@ if __name__ == "__main__":
         db_manager = DBManager(db_path=str(target_db_path))
 
         path = input("File path: ")
-        success, file_id = ingest(
+        result = ingest(
             path,
             db_manager,
             converter,
@@ -178,6 +200,6 @@ if __name__ == "__main__":
             id_generator,
             simhash_handler,
         )
-        print(f"Ingestion {'succeeded' if success else 'failed'}. File ID: {file_id}")
+        print(f"Ingestion {result.status}. File ID: {result.file_id or result.duplicate_of}")
     elif mode == "2":
         batch_process(db_path=target_db_path)

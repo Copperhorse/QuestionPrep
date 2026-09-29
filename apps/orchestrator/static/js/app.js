@@ -589,6 +589,9 @@ async function uploadFile(file) {
       if (fileInput) fileInput.value = "";
       notify("Upload successful", "Your file is being ingested.", "success");
       pollForNewFile();
+    } else if (response.status === 409) {
+      if (fileInput) fileInput.value = "";
+      notify("Already uploaded", data.detail, "warning");
     } else {
       notify("Upload failed", data.detail, "error");
     }

@@ -37,8 +37,9 @@ def run(db, converter, path="/tmp/1234_notes.pdf", simhash=None, **kw):
 
 
 def test_successful_ingest_saves_file_chunks_and_simhash(db):
-    ok, file_id = run(db, StubConverter())
-    assert ok and file_id
+    result = run(db, StubConverter())
+    assert result.status == "ok" and result.ok
+    file_id = result.file_id
     (row,) = db.get_all_files()
     assert row["file_id"] == file_id
     assert row["file_name"] == "notes.pdf"  # the "<uuid>_" upload prefix is stripped
@@ -56,20 +57,32 @@ def test_ingest_registers_the_simhash_for_later_duplicate_checks(db):
 
 @pytest.mark.parametrize("markdown", ["", None])
 def test_empty_conversion_fails_cleanly(db, markdown):
-    assert run(db, StubConverter(markdown=markdown)) == (False, None)
+    result = run(db, StubConverter(markdown=markdown))
+    assert result.status == "failed" and result.file_id is None and result.message
     assert db.get_all_files() == []
 
 
 def test_converter_exception_fails_cleanly(db):
-    assert run(db, StubConverter(error=RuntimeError("boom"))) == (False, None)
+    result = run(db, StubConverter(error=RuntimeError("boom")))
+    assert result.status == "failed" and "boom" in result.message
     assert db.get_all_files() == []
+
+
+def test_near_duplicate_is_skipped_and_reports_the_original(db):
+    sh = SimHashHandler()
+    first = run(db, StubConverter(), simhash=sh)
+    second = run(db, StubConverter(), simhash=sh, on_duplicate="skip")
+    assert second.status == "duplicate" and second.duplicate_of == first.file_id
+    assert second.file_id is None and not second.ok
+    assert len(db.get_all_files()) == 1  # nothing saved for the duplicate
 
 
 def test_duplicate_can_be_declined_interactively(db, monkeypatch):
     sh = SimHashHandler()
-    assert run(db, StubConverter(), simhash=sh)[0]
+    first = run(db, StubConverter(), simhash=sh)
     monkeypatch.setattr("builtins.input", lambda *_: "n")
-    assert run(db, StubConverter(), simhash=sh) == (False, None)
+    result = run(db, StubConverter(), simhash=sh)
+    assert (result.status, result.duplicate_of) == ("duplicate", first.file_id)
     assert len(db.get_all_files()) == 1
 
 
@@ -77,5 +90,11 @@ def test_duplicate_can_be_confirmed_interactively(db, monkeypatch):
     sh = SimHashHandler()
     run(db, StubConverter(), simhash=sh)
     monkeypatch.setattr("builtins.input", lambda *_: "y")
-    ok, _ = run(db, StubConverter(), simhash=sh)
-    assert ok and len(db.get_all_files()) == 2
+    result = run(db, StubConverter(), simhash=sh)
+    assert result.ok and len(db.get_all_files()) == 2
+
+
+def test_sha256_is_stored_with_the_file(db):
+    result = run(db, StubConverter(), sha256="ab" * 32)
+    (row,) = db.get_all_files()
+    assert row["file_id"] == result.file_id and row["sha256"] == "ab" * 32
