@@ -44,5 +44,5 @@ Known detector issues (first clip padded with zeros, duplicate thresholds) are t
 
 ## Service worker
 
-`sw.js` pre-caches the companion page, stress-detector scripts, ONNX model and WASM for offline use.
+`sw.js` pre-caches the companion page, stress-detector scripts, ONNX model and WASM for offline use. App code (`/static/**/*.js|css|json`) is fetched network-first so releases are never masked by a stale copy; the ONNX runtime and model stay cache-first. Bump `CACHE_NAME` when caching rules change (old caches are deleted on activate).
 `/api/*` and `.mjs` requests are passed straight to the network.
