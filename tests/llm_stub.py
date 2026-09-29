@@ -18,10 +18,12 @@ ANSWER = "Mitosis is cell division that produces two identical cells."
 
 
 def _kind(body: dict) -> str:
+    # Told apart by what the prompt asks for, not by wording, so every prompt set is recognised.
     system = body["messages"][0]["content"]
+    user = body["messages"][-1]["content"]
     if "Knowledge Graph" in system:
         return "metadata"
-    if "Technical Interviewer" in system and "reference answers" not in system:
+    if "qa_pairs" in user:
         return "questions"
     return "answer"
 

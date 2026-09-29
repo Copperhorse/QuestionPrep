@@ -42,6 +42,7 @@ Path(CHROMA_DIR).mkdir(parents=True, exist_ok=True)
 
 from qp_core import models
 from qp_core.DBManager import DBManager
+from qp_pipeline.prompts import PromptSet, get_prompt_set
 
 # ---------------- CONFIG ----------------
 LLAMA_API_URL = os.environ.get(
@@ -282,7 +283,9 @@ class LLMClient:
         api_key: str = "no-key",
         timeout: float = LLM_TIMEOUT_S,
         max_retries: int = LLM_MAX_RETRIES,
+        prompts: Optional[PromptSet] = None,
     ):
+        self.prompts = prompts or get_prompt_set()  # QP_PROMPT_SET, see prompts.py
         self.client = OpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -470,42 +473,8 @@ class LLMClient:
         if estimated_tokens < MIN_TOKENS_FOR_METADATA:
             return {}
 
-        sys_prompt = (
-            "You are a precise Technical Knowledge Graph Extractor. "
-            "If you reason before answering, keep each reasoning step to 5 words or fewer. "
-            "Stop reasoning the moment you have identified the tags, triplets, and summary — "
-            "do not verify them a second time. "
-            "Extract information ONLY from the TEXT CHUNK — never from context. "
-            "Always output valid JSON following the exact schema provided."
-        )
-
-        user_prompt = f"""
-   ### BACKGROUND CONTEXT (strictly for orientation — DO NOT extract tags, triplets, or summary from here):
-   {context}
-
-   ### TEXT CHUNK — THIS IS YOUR ONLY SOURCE:
-   {text}
-
-   ### TASK:
-   Analyse ONLY the TEXT CHUNK above and return EXACTLY this JSON structure.
-
-   ### STRICT RULES:
-   1. Tags: 2–5 noun phrases that appear explicitly in the TEXT CHUNK. Use lowercase_with_underscores.
-      Examples: "weak_labels", "gan_training", "entity_augmentation", "semi_supervised_learning".
-      Do not invent tags. Do not use generic tags like "data" or "machine_learning".
-   2. Triplets: Create meaningful subject-predicate-object triples where BOTH subject and object appear in the TEXT CHUNK.
-      Predicate must be a single verb or short verb phrase (e.g. "uses", "generates", "improves", "specializes_for").
-      Aim for 1–4 high-quality triplets. If none are meaningful, return an empty list.
-   3. Summary: Write exactly 2 complete sentences. Sentence 1: state the core technical concept or claim. Sentence 2: name the specific methods, techniques, or entities mentioned. Never start with 'The text', 'This chunk', or 'This section'.
-
-   {{
-   "summary": "[2-sentence factual summary]",
-   "tags": ["tag1", "tag2", ...],
-   "triplets": [
-       {{"subject": "Entity", "predicate": "verb_phrase", "object": "Entity"}}
-   ]
-   }}
-   """
+        prompt = self.prompts.metadata(text, context)
+        sys_prompt, user_prompt = prompt.system, prompt.user
         return self._call_model(sys_prompt, user_prompt, METADATA_ANSWER_TOKENS)
 
     def generate_question_candidates(self, chunk: Dict, context_str: str) -> List[Dict]:
@@ -513,49 +482,17 @@ class LLMClient:
         per_diff = get_questions_per_difficulty(estimated_tokens)
         content_type = chunk.get("content_type", "prose")
 
-        if content_type == "math":
-            difficulty_instructions = {
-                "Easy": "definition or notation — ask what a symbol, term, or operator means",
-                "Medium": "computation — ask what the formula computes or what its components represent",
-                "Hard": "derivation or proof — ask why the formula takes this form, what assumption it relies on, or what happens if a constraint is relaxed",
-            }
-        else:
-            difficulty_instructions = {
-                "Easy": "factual recall — ask about specific definitions, names, or stated facts",
-                "Medium": "conceptual / mechanism — ask how or why something works",
-                "Hard": "analytical / critical — ask about limitations, trade-offs, or comparisons",
-            }
+        if self.prompts.combined:
+            return self._generate_combined(chunk, context_str, per_diff, content_type)
 
-        sys_prompt = (
-            "You are an Expert Technical Interviewer. "
-            "If you reason before answering, keep each reasoning step to 5 words or fewer. "
-            "Output ONLY valid JSON."
-        )
-
+        difficulty_instructions = self.prompts.difficulty_instructions(content_type)
         all_candidates: List[Dict] = []
 
         for difficulty, instruction in difficulty_instructions.items():
-            user_prompt = f"""
-### BACKGROUND CONTEXT (for understanding only — DO NOT use this for questions):
-{context_str}
-
-### TARGET TEXT CHUNK (You MUST extract questions and quotes ONLY from here):
-{chunk["content"]}
-
-### TASK:
-Generate up to {per_diff} '{difficulty}' questions ({instruction}).
-
-### STRICT RULES (NEVER VIOLATE):
-1. NEVER copy, reuse, or paraphrase any example question or phrasing that appears anywhere in this prompt.
-2. Do NOT use the word "X" or the phrase "is a bottleneck" in any question unless those exact words are in the chunk.
-3. Every "question" MUST be answerable using ONLY the TARGET TEXT CHUNK.
-4. Every "source_quote" MUST be verbatim sentence(s) from the TARGET TEXT CHUNK that actually contain the answer (minimum 25 characters).
-5. Never generate answers here.
-6. Every question MUST target a DIFFERENT concept, fact, or mechanism from the chunk.
-
-Output ONLY:
-{{"qa_pairs": [ {{"question": "...", "source_quote": "...", "difficulty": "{difficulty}"}}, ... ] }}
-"""
+            prompt = self.prompts.questions(
+                chunk["content"], context_str, difficulty, instruction, per_diff
+            )
+            sys_prompt, user_prompt = prompt.system, prompt.user
             result = self._call_model(sys_prompt, user_prompt, QUESTIONS_ANSWER_TOKENS)
             raw = result.get("qa_pairs", [])
 
@@ -583,42 +520,34 @@ Output ONLY:
 
         return self._deduplicate_candidates(all_candidates)
 
+    def _generate_combined(
+        self, chunk: Dict, context_str: str, per_diff: int, content_type: str
+    ) -> List[Dict]:
+        """One call returns questions AND answers (prompt sets with combined=True)."""
+        prompt = self.prompts.combined_qa(chunk["content"], context_str, per_diff, content_type)
+        result = self._call_model(prompt.system, prompt.user, 600 + 350 * per_diff * 3)
+        raw = result.get("qa_pairs", [])
+        levels = list(self.prompts.difficulty_instructions(content_type))
+        candidates: List[Dict] = []
+        counts: Dict[str, int] = {}
+        for item in raw if isinstance(raw, list) else []:
+            if not isinstance(item, dict):
+                continue
+            level = str(item.get("difficulty", "")).strip().capitalize()
+            if level not in levels:
+                continue
+            if counts.get(level, 0) >= per_diff:
+                continue
+            counts[level] = counts.get(level, 0) + 1
+            item["difficulty"] = level
+            candidates.append(item)
+        return self._deduplicate_candidates(candidates)
+
     def generate_reference_answer(
         self, question: str, chunk_content: str, source_quote: str = ""
     ) -> str:
-        sys_prompt = (
-            "You are a knowledgeable technical interviewer writing model reference answers. "
-            "Your answers should read like what a well-prepared human candidate would say — "
-            "complete, explanatory, and grounded in the source text. "
-            "Output ONLY the answer text — no preamble, no meta-commentary."
-        )
-
-        quote_block = (
-            f"\n### KEY PASSAGE (this is the specific part of the source that answers the question):\n{source_quote.strip()}\n"
-            if source_quote and len(source_quote.strip()) >= 25
-            else ""
-        )
-
-        user_prompt = f"""
-### SOURCE TEXT:
-{chunk_content}
-{quote_block}
-### QUESTION:
-{question}
-
-### INSTRUCTIONS:
-Write a reference answer that a well-prepared human candidate would give in a technical interview.
-{"Focus your answer ONLY on explaining the KEY PASSAGE above." if quote_block else ""}
-
-Rules (must follow exactly):
-1. Use ONLY information stated in the SOURCE TEXT. Do not add outside knowledge.
-2. Do NOT repeat the question or its premise. Start directly with the substance.
-3. Explain using the exact details from the text — no added commentary.
-4. NO EXTRAPOLATION: Do not add "this helps", "this is important because", "researchers can", or any concluding sentence unless the text itself says it.
-5. Write in plain, clear prose (maximum 3 sentences). No bullet points.
-6. If the text gives specific values, thresholds, or named techniques, include them.
-7. If the core subject is completely absent from the source text, output EXACTLY: NOT_ENOUGH_INFORMATION
-"""
+        prompt = self.prompts.answer(question, chunk_content, source_quote)
+        sys_prompt, user_prompt = prompt.system, prompt.user
         return self._chat(sys_prompt, user_prompt, REFERENCE_ANSWER_TOKENS)
 
 
@@ -739,7 +668,10 @@ class EnrichmentManager:
                     )
                     continue
 
-            answer = self.llm.generate_reference_answer(question, content, source_quote)
+            # Combined prompt sets already return the answer with the question.
+            answer = (cand.get("answer") or "").strip() or self.llm.generate_reference_answer(
+                question, content, source_quote
+            )
 
             if (
                 not answer

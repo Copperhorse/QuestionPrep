@@ -1,0 +1,92 @@
+[
+ [
+  [
+   "system",
+   "You are a precise Technical Knowledge Graph Extractor. If you reason before answering, keep each reasoning step to 5 words or fewer. Stop reasoning the moment you have identified the tags, triplets, and summary — do not verify them a second time. Extract information ONLY from the TEXT CHUNK — never from context. Always output valid JSON following the exact schema provided."
+  ],
+  [
+   "user",
+   "\n   ### BACKGROUND CONTEXT (strictly for orientation — DO NOT extract tags, triplets, or summary from here):\n   History:\n- earlier\n\n   ### TEXT CHUNK — THIS IS YOUR ONLY SOURCE:\n   Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. \n\n   ### TASK:\n   Analyse ONLY the TEXT CHUNK above and return EXACTLY this JSON structure.\n\n   ### STRICT RULES:\n   1. Tags: 2–5 noun phrases that appear explicitly in the TEXT CHUNK. Use lowercase_with_underscores.\n      Examples: \"weak_labels\", \"gan_training\", \"entity_augmentation\", \"semi_supervised_learning\".\n      Do not invent tags. Do not use generic tags like \"data\" or \"machine_learning\".\n   2. Triplets: Create meaningful subject-predicate-object triples where BOTH subject and object appear in the TEXT CHUNK.\n      Predicate must be a single verb or short verb phrase (e.g. \"uses\", \"generates\", \"improves\", \"specializes_for\").\n      Aim for 1–4 high-quality triplets. If none are meaningful, return an empty list.\n   3. Summary: Write exactly 2 complete sentences. Sentence 1: state the core technical concept or claim. Sentence 2: name the specific methods, techniques, or entities mentioned. Never start with 'The text', 'This chunk', or 'This section'.\n\n   {\n   \"summary\": \"[2-sentence factual summary]\",\n   \"tags\": [\"tag1\", \"tag2\", ...],\n   \"triplets\": [\n       {\"subject\": \"Entity\", \"predicate\": \"verb_phrase\", \"object\": \"Entity\"}\n   ]\n   }\n   "
+  ]
+ ],
+ [
+  [
+   "system",
+   "You are an Expert Technical Interviewer. If you reason before answering, keep each reasoning step to 5 words or fewer. Output ONLY valid JSON."
+  ],
+  [
+   "user",
+   "\n### BACKGROUND CONTEXT (for understanding only — DO NOT use this for questions):\nHistory:\n- earlier\n\n### TARGET TEXT CHUNK (You MUST extract questions and quotes ONLY from here):\nMitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. \n\n### TASK:\nGenerate up to 1 'Easy' questions (factual recall — ask about specific definitions, names, or stated facts).\n\n### STRICT RULES (NEVER VIOLATE):\n1. NEVER copy, reuse, or paraphrase any example question or phrasing that appears anywhere in this prompt.\n2. Do NOT use the word \"X\" or the phrase \"is a bottleneck\" in any question unless those exact words are in the chunk.\n3. Every \"question\" MUST be answerable using ONLY the TARGET TEXT CHUNK.\n4. Every \"source_quote\" MUST be verbatim sentence(s) from the TARGET TEXT CHUNK that actually contain the answer (minimum 25 characters).\n5. Never generate answers here.\n6. Every question MUST target a DIFFERENT concept, fact, or mechanism from the chunk.\n\nOutput ONLY:\n{\"qa_pairs\": [ {\"question\": \"...\", \"source_quote\": \"...\", \"difficulty\": \"Easy\"}, ... ] }\n"
+  ]
+ ],
+ [
+  [
+   "system",
+   "You are an Expert Technical Interviewer. If you reason before answering, keep each reasoning step to 5 words or fewer. Output ONLY valid JSON."
+  ],
+  [
+   "user",
+   "\n### BACKGROUND CONTEXT (for understanding only — DO NOT use this for questions):\nHistory:\n- earlier\n\n### TARGET TEXT CHUNK (You MUST extract questions and quotes ONLY from here):\nMitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. \n\n### TASK:\nGenerate up to 1 'Medium' questions (conceptual / mechanism — ask how or why something works).\n\n### STRICT RULES (NEVER VIOLATE):\n1. NEVER copy, reuse, or paraphrase any example question or phrasing that appears anywhere in this prompt.\n2. Do NOT use the word \"X\" or the phrase \"is a bottleneck\" in any question unless those exact words are in the chunk.\n3. Every \"question\" MUST be answerable using ONLY the TARGET TEXT CHUNK.\n4. Every \"source_quote\" MUST be verbatim sentence(s) from the TARGET TEXT CHUNK that actually contain the answer (minimum 25 characters).\n5. Never generate answers here.\n6. Every question MUST target a DIFFERENT concept, fact, or mechanism from the chunk.\n\nOutput ONLY:\n{\"qa_pairs\": [ {\"question\": \"...\", \"source_quote\": \"...\", \"difficulty\": \"Medium\"}, ... ] }\n"
+  ]
+ ],
+ [
+  [
+   "system",
+   "You are an Expert Technical Interviewer. If you reason before answering, keep each reasoning step to 5 words or fewer. Output ONLY valid JSON."
+  ],
+  [
+   "user",
+   "\n### BACKGROUND CONTEXT (for understanding only — DO NOT use this for questions):\nHistory:\n- earlier\n\n### TARGET TEXT CHUNK (You MUST extract questions and quotes ONLY from here):\nMitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. \n\n### TASK:\nGenerate up to 1 'Hard' questions (analytical / critical — ask about limitations, trade-offs, or comparisons).\n\n### STRICT RULES (NEVER VIOLATE):\n1. NEVER copy, reuse, or paraphrase any example question or phrasing that appears anywhere in this prompt.\n2. Do NOT use the word \"X\" or the phrase \"is a bottleneck\" in any question unless those exact words are in the chunk.\n3. Every \"question\" MUST be answerable using ONLY the TARGET TEXT CHUNK.\n4. Every \"source_quote\" MUST be verbatim sentence(s) from the TARGET TEXT CHUNK that actually contain the answer (minimum 25 characters).\n5. Never generate answers here.\n6. Every question MUST target a DIFFERENT concept, fact, or mechanism from the chunk.\n\nOutput ONLY:\n{\"qa_pairs\": [ {\"question\": \"...\", \"source_quote\": \"...\", \"difficulty\": \"Hard\"}, ... ] }\n"
+  ]
+ ],
+ [
+  [
+   "system",
+   "You are an Expert Technical Interviewer. If you reason before answering, keep each reasoning step to 5 words or fewer. Output ONLY valid JSON."
+  ],
+  [
+   "user",
+   "\n### BACKGROUND CONTEXT (for understanding only — DO NOT use this for questions):\nNEXT: x\n\n### TARGET TEXT CHUNK (You MUST extract questions and quotes ONLY from here):\n$$E=mc^2$$\n\n### TASK:\nGenerate up to 3 'Easy' questions (definition or notation — ask what a symbol, term, or operator means).\n\n### STRICT RULES (NEVER VIOLATE):\n1. NEVER copy, reuse, or paraphrase any example question or phrasing that appears anywhere in this prompt.\n2. Do NOT use the word \"X\" or the phrase \"is a bottleneck\" in any question unless those exact words are in the chunk.\n3. Every \"question\" MUST be answerable using ONLY the TARGET TEXT CHUNK.\n4. Every \"source_quote\" MUST be verbatim sentence(s) from the TARGET TEXT CHUNK that actually contain the answer (minimum 25 characters).\n5. Never generate answers here.\n6. Every question MUST target a DIFFERENT concept, fact, or mechanism from the chunk.\n\nOutput ONLY:\n{\"qa_pairs\": [ {\"question\": \"...\", \"source_quote\": \"...\", \"difficulty\": \"Easy\"}, ... ] }\n"
+  ]
+ ],
+ [
+  [
+   "system",
+   "You are an Expert Technical Interviewer. If you reason before answering, keep each reasoning step to 5 words or fewer. Output ONLY valid JSON."
+  ],
+  [
+   "user",
+   "\n### BACKGROUND CONTEXT (for understanding only — DO NOT use this for questions):\nNEXT: x\n\n### TARGET TEXT CHUNK (You MUST extract questions and quotes ONLY from here):\n$$E=mc^2$$\n\n### TASK:\nGenerate up to 3 'Medium' questions (computation — ask what the formula computes or what its components represent).\n\n### STRICT RULES (NEVER VIOLATE):\n1. NEVER copy, reuse, or paraphrase any example question or phrasing that appears anywhere in this prompt.\n2. Do NOT use the word \"X\" or the phrase \"is a bottleneck\" in any question unless those exact words are in the chunk.\n3. Every \"question\" MUST be answerable using ONLY the TARGET TEXT CHUNK.\n4. Every \"source_quote\" MUST be verbatim sentence(s) from the TARGET TEXT CHUNK that actually contain the answer (minimum 25 characters).\n5. Never generate answers here.\n6. Every question MUST target a DIFFERENT concept, fact, or mechanism from the chunk.\n\nOutput ONLY:\n{\"qa_pairs\": [ {\"question\": \"...\", \"source_quote\": \"...\", \"difficulty\": \"Medium\"}, ... ] }\n"
+  ]
+ ],
+ [
+  [
+   "system",
+   "You are an Expert Technical Interviewer. If you reason before answering, keep each reasoning step to 5 words or fewer. Output ONLY valid JSON."
+  ],
+  [
+   "user",
+   "\n### BACKGROUND CONTEXT (for understanding only — DO NOT use this for questions):\nNEXT: x\n\n### TARGET TEXT CHUNK (You MUST extract questions and quotes ONLY from here):\n$$E=mc^2$$\n\n### TASK:\nGenerate up to 3 'Hard' questions (derivation or proof — ask why the formula takes this form, what assumption it relies on, or what happens if a constraint is relaxed).\n\n### STRICT RULES (NEVER VIOLATE):\n1. NEVER copy, reuse, or paraphrase any example question or phrasing that appears anywhere in this prompt.\n2. Do NOT use the word \"X\" or the phrase \"is a bottleneck\" in any question unless those exact words are in the chunk.\n3. Every \"question\" MUST be answerable using ONLY the TARGET TEXT CHUNK.\n4. Every \"source_quote\" MUST be verbatim sentence(s) from the TARGET TEXT CHUNK that actually contain the answer (minimum 25 characters).\n5. Never generate answers here.\n6. Every question MUST target a DIFFERENT concept, fact, or mechanism from the chunk.\n\nOutput ONLY:\n{\"qa_pairs\": [ {\"question\": \"...\", \"source_quote\": \"...\", \"difficulty\": \"Hard\"}, ... ] }\n"
+  ]
+ ],
+ [
+  [
+   "system",
+   "You are a knowledgeable technical interviewer writing model reference answers. Your answers should read like what a well-prepared human candidate would say — complete, explanatory, and grounded in the source text. Output ONLY the answer text — no preamble, no meta-commentary."
+  ],
+  [
+   "user",
+   "\n### SOURCE TEXT:\nMitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. \n\n### KEY PASSAGE (this is the specific part of the source that answers the question):\nMitosis is cell division. Mitosis is cell division.\n\n### QUESTION:\nWhat is mitosis?\n\n### INSTRUCTIONS:\nWrite a reference answer that a well-prepared human candidate would give in a technical interview.\nFocus your answer ONLY on explaining the KEY PASSAGE above.\n\nRules (must follow exactly):\n1. Use ONLY information stated in the SOURCE TEXT. Do not add outside knowledge.\n2. Do NOT repeat the question or its premise. Start directly with the substance.\n3. Explain using the exact details from the text — no added commentary.\n4. NO EXTRAPOLATION: Do not add \"this helps\", \"this is important because\", \"researchers can\", or any concluding sentence unless the text itself says it.\n5. Write in plain, clear prose (maximum 3 sentences). No bullet points.\n6. If the text gives specific values, thresholds, or named techniques, include them.\n7. If the core subject is completely absent from the source text, output EXACTLY: NOT_ENOUGH_INFORMATION\n"
+  ]
+ ],
+ [
+  [
+   "system",
+   "You are a knowledgeable technical interviewer writing model reference answers. Your answers should read like what a well-prepared human candidate would say — complete, explanatory, and grounded in the source text. Output ONLY the answer text — no preamble, no meta-commentary."
+  ],
+  [
+   "user",
+   "\n### SOURCE TEXT:\nMitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. Mitosis is cell division. \n\n### QUESTION:\nWhat is mitosis?\n\n### INSTRUCTIONS:\nWrite a reference answer that a well-prepared human candidate would give in a technical interview.\n\n\nRules (must follow exactly):\n1. Use ONLY information stated in the SOURCE TEXT. Do not add outside knowledge.\n2. Do NOT repeat the question or its premise. Start directly with the substance.\n3. Explain using the exact details from the text — no added commentary.\n4. NO EXTRAPOLATION: Do not add \"this helps\", \"this is important because\", \"researchers can\", or any concluding sentence unless the text itself says it.\n5. Write in plain, clear prose (maximum 3 sentences). No bullet points.\n6. If the text gives specific values, thresholds, or named techniques, include them.\n7. If the core subject is completely absent from the source text, output EXACTLY: NOT_ENOUGH_INFORMATION\n"
+  ]
+ ]
+]
