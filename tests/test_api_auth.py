@@ -222,3 +222,38 @@ def test_signup_is_rate_limited(app_env, client, monkeypatch):
     finally:
         app_env.limiter.reset()
     assert codes[:5] == [200] * 5 and codes[5:] == [429, 429]
+
+
+# ---------------------------------------------------------- pages and assets
+
+
+def test_login_page_links_the_scripts_and_fields_the_login_code_needs(client):
+    html = client.get("/login").text
+    assert 'id="login-email"' in html and 'id="login-username"' not in html
+    js = client.get("/static/js/app.js").text
+    assert 'getElementById("login-email")' in js
+    import re
+
+    assert re.search(r'src="/static/js/app\.js\?v=[0-9a-f]+"', html)  # versioned: stale caches can't win
+
+
+def test_every_element_id_read_by_the_auth_code_exists_in_the_page(client):
+    import re
+
+    js = client.get("/static/js/app.js").text
+    html = client.get("/login").text
+    auth_section = js[js.index("AUTHENTICATION LOGIC"): js.index("PIPELINE") if "PIPELINE" in js else len(js)]
+    ids = set(re.findall(r'getElementById\("((?:login|signup)-[a-z-]+)"\)', auth_section))
+    assert {"login-email", "login-password", "signup-username", "signup-email", "signup-password"} <= ids
+    for element_id in ids:
+        assert f'id="{element_id}"' in html, element_id
+
+
+def test_all_pages_use_versioned_local_assets(client):
+    import re
+
+    for page in ("/", "/login", "/profile", "/interview", "/session", "/companion"):
+        html = client.get(page).text
+        assert "{{" not in html, page  # template fully rendered
+        for url in re.findall(r'(?:src|href)="(/static/(?:js|css)/[^"]+)"', html):
+            assert "?v=" in url or "ort.min.js" in url, (page, url)

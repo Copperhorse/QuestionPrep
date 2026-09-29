@@ -443,6 +443,19 @@ app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
 
+def _asset_version() -> str:
+    """Changes whenever a static file changes; appended to script / style URLs so browsers and the
+    service worker never keep serving an old app.js against newer HTML."""
+    newest = max(
+        (p.stat().st_mtime_ns for p in (BASE_DIR / "static").rglob("*") if p.is_file()),
+        default=0,
+    )
+    return format(newest // 1_000_000, "x")
+
+
+templates.env.globals["asset_v"] = _asset_version()
+
+
 # ==========================================
 # PYDANTIC MODELS
 # ==========================================
