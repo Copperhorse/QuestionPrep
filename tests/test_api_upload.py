@@ -34,8 +34,13 @@ class StubConverter:
 def upload(app_env, client, monkeypatch):
     """upload(headers, body, name) -> response. Also captures SSE-style emit() lines."""
     monkeypatch.setattr(app_env.models, "get_docling_converter", lambda: StubConverter())
-    lines = []
-    monkeypatch.setattr(app_env, "emit", lines.append)
+    lines, scopes = [], []
+
+    def fake_emit(message, user_id=None):
+        lines.append(message)
+        scopes.append(user_id)
+
+    monkeypatch.setattr(app_env, "emit", fake_emit)
 
     def _upload(headers, body: bytes, name="notes.pdf"):
         return client.post(
@@ -43,6 +48,7 @@ def upload(app_env, client, monkeypatch):
         )
 
     _upload.lines = lines
+    _upload.scopes = scopes
     return _upload
 
 
@@ -105,6 +111,7 @@ def test_valid_upload_is_ingested_and_temp_file_removed(app_env, users, upload):
     (row,) = app_env.db.get_files_for_user(uid)
     assert row["file_name"] == "notes.pdf" and len(row["sha256"]) == 64
     assert any("ingested" in line for line in upload.lines)
+    assert set(upload.scopes) == {uid}  # every ingest line is addressed to the uploader only
     assert _leftover_uploads(app_env) == []
 
 

@@ -34,22 +34,22 @@ def test_generate_starts_enrichment_once(app_env, client, alice, monkeypatch):
     uid, headers = alice
     fid = seed_file(app_env.db, uid, questions=())
     started = []
-    monkeypatch.setattr(app_env, "run_enrichment_task", lambda file_id: started.append(file_id))
+    monkeypatch.setattr(app_env, "run_enrichment_task", lambda file_id, user_id: started.append((file_id, user_id)))
 
     first = client.post("/api/questions/generate", headers=headers, json={"file_id": fid})
     assert first.status_code == 200 and "skipped" not in first.json()
-    assert started == [fid]
+    assert started == [(fid, uid)]
 
     again = client.post("/api/questions/generate", headers=headers, json={"file_id": fid})
     assert again.json()["skipped"] is True and "already running" in again.json()["message"]
-    assert started == [fid]  # not started twice
+    assert started == [(fid, uid)]  # not started twice
 
 
 def test_generate_skips_files_that_already_have_questions(app_env, client, alice, monkeypatch):
     uid, headers = alice
     fid = seed_file(app_env.db, uid, questions=[("Q?", "A.")])
     started = []
-    monkeypatch.setattr(app_env, "run_enrichment_task", lambda file_id: started.append(file_id))
+    monkeypatch.setattr(app_env, "run_enrichment_task", lambda file_id, user_id: started.append((file_id, user_id)))
     res = client.post("/api/questions/generate", headers=headers, json={"file_id": fid})
     assert res.json()["skipped"] is True and started == []
 

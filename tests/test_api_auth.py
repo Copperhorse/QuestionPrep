@@ -7,7 +7,6 @@ from qp_core.auth import create_token
 # Routes that are intentionally reachable without a token. Anything else under /api must 401.
 PUBLIC_API = {
     ("GET", "/api/status"),
-    ("GET", "/api/events"),  # SSE; scoped/authenticated in task 2.7
     ("POST", "/api/auth/signup"),
     ("POST", "/api/auth/login"),
 }
@@ -89,8 +88,13 @@ def test_public_routes_stay_public(client):
         assert client.get(page).status_code == 200, page
 
 
-def test_status_does_not_leak_user_data(client):
-    body = client.get("/api/status").json()
+def test_anonymous_status_is_minimal(client):
+    assert client.get("/api/status").json() == {"llm_server_running": False}
+
+
+def test_signed_in_status_adds_counts_but_no_user_data(client, users):
+    _, headers = users.create("alice")
+    body = client.get("/api/status", headers=headers).json()
     assert set(body) == {"llm_server_running", "active_enrichments", "sessions_with_asr", "active_sessions", "models"}
     assert set(body["models"]) == {"device", "loaded"}  # no paths, ids or user data
 

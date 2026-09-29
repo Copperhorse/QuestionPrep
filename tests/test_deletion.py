@@ -339,7 +339,7 @@ def test_embedding_indexing_can_be_switched_off(app_env, monkeypatch, flag, expe
     monkeypatch.setattr(app_env, "EnrichmentManager", _Enricher)
     monkeypatch.setattr(app_env, "VectorIndexer", _Indexer)
     monkeypatch.setattr(app_env, "INDEX_EMBEDDINGS", flag)
-    app_env.run_enrichment_task("f1")
+    app_env.run_enrichment_task("f1", "user-1")
     assert _Indexer.indexed == expected
 
 

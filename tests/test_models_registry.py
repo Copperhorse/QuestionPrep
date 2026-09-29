@@ -299,8 +299,9 @@ def test_startup_preloads_only_when_asked(app_env, monkeypatch):
     assert calls == [1]
 
 
-def test_status_reports_device_and_loaded_models(app_env, client, fake_st):
+def test_status_reports_device_and_loaded_models(app_env, client, users, fake_st):
     models.get_bi_encoder()
-    body = client.get("/api/status").json()
+    _, headers = users.create("alice")
+    body = client.get("/api/status", headers=headers).json()
     assert body["models"]["device"] in ("cpu", "cuda", "mps") or body["models"]["device"].startswith("cuda")
     assert [m["kind"] for m in body["models"]["loaded"]] == ["bi-encoder"]

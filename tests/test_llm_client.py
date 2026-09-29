@@ -288,7 +288,7 @@ def test_run_processes_files_when_healthy(db):
 
 def _run_task(app_env, monkeypatch, manager_cls):
     lines = []
-    monkeypatch.setattr(app_env, "emit", lines.append)
+    monkeypatch.setattr(app_env, "emit", lambda message, user_id=None: lines.append((message, user_id)))
     monkeypatch.setattr(app_env, "_ensure_llama_running", lambda: True)
     monkeypatch.setattr(app_env, "EnrichmentManager", manager_cls)
 
@@ -300,7 +300,7 @@ def _run_task(app_env, monkeypatch, manager_cls):
 
     monkeypatch.setattr(app_env, "VectorIndexer", Indexer)
     app_env._enriching_files.add("f1")
-    app_env.run_enrichment_task("f1")
+    app_env.run_enrichment_task("f1", "user-1")
     return lines, Indexer
 
 
@@ -310,8 +310,9 @@ def test_llm_outage_is_reported_clearly_and_skips_indexing(app_env, monkeypatch)
             raise LLMUnavailable("timed out after 120s")
 
     lines, indexer = _run_task(app_env, monkeypatch, Down)
-    msg = next(m for m in lines if "unavailable" in m)
+    msg, scope = next(entry for entry in lines if "unavailable" in entry[0])
     assert msg.startswith("[ERROR]") and "Generate again" in msg and "timed out" in msg
+    assert scope == "user-1"  # only the requesting user sees it
     assert indexer.called is False
     assert "f1" not in app_env._enriching_files and app_env._active_enrichments == 0
 
@@ -322,4 +323,4 @@ def test_other_failures_still_report_as_enrichment_failed(app_env, monkeypatch):
             raise ValueError("boom")
 
     lines, _ = _run_task(app_env, monkeypatch, Broken)
-    assert any("Enrichment failed" in m and "boom" in m for m in lines)
+    assert any("Enrichment failed" in m and "boom" in m and scope == "user-1" for m, scope in lines)

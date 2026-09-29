@@ -10,6 +10,7 @@ import json
 import logging
 import mimetypes
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -140,27 +141,65 @@ _ingesting: Set[Tuple[str, str]] = set()  # (user_id, sha256) uploads still bein
 _tts_lock = threading.Lock()
 _stt_lock = threading.Lock()
 
-_sse_clients: Set[asyncio.Queue] = set()
+# One queue per open /api/events stream, tagged with the user it belongs to.
+_sse_clients: Dict[asyncio.Queue, str] = {}
+# Single-use, short-lived tickets: EventSource cannot send an Authorization header.
+SSE_TICKET_TTL_S = 30
+SSE_MAX_TICKETS_PER_USER = 20
+_sse_tickets: Dict[str, Tuple[str, float]] = {}  # ticket -> (user_id, expires_at)
+_sse_ticket_lock = threading.Lock()
 _active_enrichments: int = 0
 _enrichment_lock = threading.Lock()
 _main_loop: Optional[asyncio.AbstractEventLoop] = None
 
 
-async def broadcast(message: str) -> None:
-    dead = set()
-    for q in list(_sse_clients):
+async def broadcast(message: str, user_id: Optional[str] = None) -> None:
+    """
+    Send a status line to open event streams.
+    user_id=None  -> system line: every authenticated stream. It must not contain file names,
+                     paths, ids or anything else that belongs to one user.
+    user_id="..." -> only that user's streams (ingest / enrichment / session / voice lines).
+    """
+    dead = []
+    for q, owner in list(_sse_clients.items()):
+        if user_id is not None and owner != user_id:
+            continue
         try:
             q.put_nowait(message)
         except asyncio.QueueFull:
-            dead.add(q)
-    _sse_clients.difference_update(dead)
+            dead.append(q)
+    for q in dead:
+        _sse_clients.pop(q, None)
 
 
-def emit(message: str) -> None:
+def emit(message: str, user_id: Optional[str] = None) -> None:
     if _main_loop and _main_loop.is_running():
-        asyncio.run_coroutine_threadsafe(broadcast(message), _main_loop)
+        asyncio.run_coroutine_threadsafe(broadcast(message, user_id), _main_loop)
     else:
         logger.info(f"[emit-fallback] {message}")
+
+
+def _issue_sse_ticket(user_id: str) -> str:
+    now = time.time()
+    with _sse_ticket_lock:
+        for t, (_, expires) in list(_sse_tickets.items()):
+            if expires <= now:
+                del _sse_tickets[t]
+        mine = sorted((exp, t) for t, (u, exp) in _sse_tickets.items() if u == user_id)
+        for _, t in mine[: max(0, len(mine) - SSE_MAX_TICKETS_PER_USER + 1)]:
+            del _sse_tickets[t]  # keep memory bounded if a client hammers the endpoint
+        ticket = secrets.token_urlsafe(32)
+        _sse_tickets[ticket] = (user_id, now + SSE_TICKET_TTL_S)
+    return ticket
+
+
+def _redeem_sse_ticket(ticket: str) -> Optional[str]:
+    """Return the ticket's user and burn it (single use), or None if unknown / expired."""
+    with _sse_ticket_lock:
+        entry = _sse_tickets.pop(ticket, None)
+    if entry is None or entry[1] <= time.time():
+        return None
+    return entry[0]
 
 
 def _inc_enrichments() -> None:
@@ -216,7 +255,11 @@ async def _prune_expired_sessions() -> int:
         _session_last_active.pop(sid, None)
         _session_locks.pop(sid, None)
         logger.info(f"Pruned expired session {sid[:8]}")
-        await broadcast(f"[WARNING] sessions: ■ Session {sid[:8]} pruned (TTL expired)")
+        if session is not None:
+            await broadcast(
+                f"[WARNING] sessions: ■ Session {sid[:8]} pruned (TTL expired)",
+                session.user_id,
+            )
     if expired:
         logger.info(f"Pruned {len(expired)} expired session(s).")
     return len(expired)
@@ -292,28 +335,28 @@ def _ensure_llama_running_locked() -> bool:
 
     if shutil.which(LLAMA_CMD[0]) is None:
         logger.error(f"llama command not found on PATH: {LLAMA_CMD[0]}")
-        emit(f"[ERROR] llm: ✗ llama command not found: {LLAMA_CMD[0]}")
+        emit("[ERROR] llm: ✗ llama command not found on PATH (details in the server log)")
         return False
     if not LLAMA_MODEL.exists():
         logger.error(f"LLM model not found: {LLAMA_MODEL}")
-        emit(f"[ERROR] llm: ✗ Model file not found: {LLAMA_MODEL}")
+        emit("[ERROR] llm: ✗ LLM model file not found (details in the server log)")
         return False
 
     _stop_own_llama()
 
     cmd = _build_llama_cmd()
     logger.info(f"Starting llama server: {' '.join(cmd)}")
-    emit(f"[INFO] llm: ▶ Starting llama serve ({LLAMA_MODEL.name})…")
+    emit("[INFO] llm: ▶ Starting llama serve…")
     with open(LLAMA_LOG, "w") as log_fh:
         _llm_process = subprocess.Popen(cmd, stdout=log_fh, stderr=log_fh)
 
     logger.info(f"llama server started (PID {_llm_process.pid}). Waiting for model…")
-    emit(f"[INFO] llm: llama server PID {_llm_process.pid} — waiting for model to load…")
+    emit("[INFO] llm: waiting for the model to load…")
 
     time.sleep(10)
     if _llm_process.poll() is not None:
         logger.error("llama server died immediately. Check data/server_log.txt")
-        emit("[ERROR] llm: ✗ llama server exited immediately — check data/server_log.txt")
+        emit("[ERROR] llm: ✗ llama server exited immediately — check the server log")
         _llm_process = None
         return False
 
@@ -326,7 +369,7 @@ def _ensure_llama_running_locked() -> bool:
             return True
         if _llm_process.poll() is not None:
             logger.error("llama server died while waiting. Check data/server_log.txt")
-            emit("[ERROR] llm: ✗ llama server died during startup — check data/server_log.txt")
+            emit("[ERROR] llm: ✗ llama server died during startup — check the server log")
             _llm_process = None
             return False
         emit(f"[DEBUG] llm: health check {attempt}/{HEALTH_RETRIES}…")
@@ -608,7 +651,7 @@ def _partial_delete_response(message: str, deleted: List[str], failed: List[str]
 
 def run_ingestion_task(temp_path: Path, user_id: str, sha256: Optional[str] = None):
     fname = temp_path.name.split("_", 1)[-1]
-    emit(f"[INFO] ingest: ▶ Ingesting {fname} for user {user_id[:8]}…")
+    emit(f"[INFO] ingest: ▶ Ingesting {fname}…", user_id)
     try:
         converter = models.get_docling_converter()  # shared; built on first upload only
         chunker = MarkdownChunker(ChunkConfig(max_chunk_tokens=1000))
@@ -634,19 +677,20 @@ def run_ingestion_task(temp_path: Path, user_id: str, sha256: Optional[str] = No
         if result.ok:
             db.assign_file_to_user(user_id, result.file_id)
             logger.info(f"Ingested file {result.file_id} for user {user_id}")
-            emit(f"[INFO] ingest: ✓ {fname} ingested — file_id {result.file_id[:8]}")
+            emit(f"[INFO] ingest: ✓ {fname} ingested — file_id {result.file_id[:8]}", user_id)
         elif result.status == "duplicate":
             original = db.get_file_name(result.duplicate_of) or result.duplicate_of[:8]
             emit(
                 f"[WARNING] ingest: ■ {fname} not added — near-duplicate of "
-                f"your existing file {original}"
+                f"your existing file {original}",
+                user_id,
             )
         else:
-            emit(f"[ERROR] ingest: ✗ {fname} failed — {result.message}")
+            emit(f"[ERROR] ingest: ✗ {fname} failed — {result.message}", user_id)
 
     except Exception as e:
         logger.error(f"Ingestion failed: {e}")
-        emit(f"[ERROR] ingest: ✗ Ingestion failed for {fname}: {e}")
+        emit(f"[ERROR] ingest: ✗ Ingestion failed for {fname}: {e}", user_id)
     finally:
         if sha256:
             _ingesting.discard((user_id, sha256))
@@ -654,9 +698,9 @@ def run_ingestion_task(temp_path: Path, user_id: str, sha256: Optional[str] = No
             temp_path.unlink(missing_ok=True)
 
 
-def run_enrichment_task(file_id: str):
+def run_enrichment_task(file_id: str, user_id: str):
     _inc_enrichments()
-    emit(f"[INFO] enricher: ▶ Starting enrichment for file {file_id[:8]}…")
+    emit(f"[INFO] enricher: ▶ Starting enrichment for file {file_id[:8]}…", user_id)
     try:
         if not _ensure_llama_running():
             logger.error(
@@ -664,34 +708,36 @@ def run_enrichment_task(file_id: str):
                 "Is the USB stick mounted? Check data/server_log.txt for details."
             )
             emit(
-                f"[ERROR] enricher: ✗ Enrichment aborted for {file_id[:8]} — LLM server failed to start"
+                f"[ERROR] enricher: ✗ Enrichment aborted for {file_id[:8]} — LLM server failed to start",
+                user_id,
             )
             return
 
         logger.info(f"Running enrichment for file {file_id[:8]}…")
-        emit(f"[INFO] enricher: Running LLM enrichment for {file_id[:8]}…")
+        emit(f"[INFO] enricher: Running LLM enrichment for {file_id[:8]}…", user_id)
         EnrichmentManager().enrich_single_file(file_id)
 
         if INDEX_EMBEDDINGS:
             logger.info(f"Running vector indexing for file {file_id[:8]}…")
-            emit(f"[INFO] enricher: Running vector indexing for {file_id[:8]}…")
+            emit(f"[INFO] enricher: Running vector indexing for {file_id[:8]}…", user_id)
             VectorIndexer().index_file(file_id)
         else:
             logger.info("Vector indexing disabled (QP_INDEX_EMBEDDINGS=0).")
 
         logger.info(f"Enrichment + indexing complete for file {file_id[:8]}.")
-        emit(f"[INFO] enricher: ✓ Enrichment + indexing complete for {file_id[:8]}")
+        emit(f"[INFO] enricher: ✓ Enrichment + indexing complete for {file_id[:8]}", user_id)
 
     except LLMUnavailable as e:
         # Not the file's fault: nothing was rejected and the file stays pending for a re-run.
         logger.error(f"Enrichment aborted for {file_id[:8]}: {e}")
         emit(
             f"[ERROR] enricher: ✗ LLM server unavailable — enrichment of {file_id[:8]} stopped "
-            f"and the file was left unprocessed. Press Generate again once the server is back. ({e})"
+            f"and the file was left unprocessed. Press Generate again once the server is back. ({e})",
+            user_id,
         )
     except Exception as e:
         logger.error(f"Enrichment task failed for {file_id}: {e}")
-        emit(f"[ERROR] enricher: ✗ Enrichment failed for {file_id[:8]}: {e}")
+        emit(f"[ERROR] enricher: ✗ Enrichment failed for {file_id[:8]}: {e}", user_id)
     finally:
         _dec_enrichments()
         _enriching_files.discard(file_id)
@@ -928,7 +974,7 @@ def generate_questions(
             "skipped": True,
         }
     _enriching_files.add(req.file_id)
-    background_tasks.add_task(run_enrichment_task, req.file_id)
+    background_tasks.add_task(run_enrichment_task, req.file_id, current_user)
     return {"message": f"Enrichment and indexing started for file {req.file_id}"}
 
 
@@ -1044,7 +1090,7 @@ async def start_interview(req: StartInterviewRequest, current_user: CurrentUser)
 
     active_sessions[session_id] = session
     _session_last_active[session_id] = time.time()
-    await broadcast(f"[INFO] sessions: ✓ New session {session_id[:8]} started")
+    await broadcast(f"[INFO] sessions: ✓ New session {session_id[:8]} started", current_user)
     return {"session_id": session_id, "first_question": first_question}
 
 
@@ -1134,9 +1180,8 @@ async def end_session(session_id: str, current_user: CurrentUser):
                     "[INFO] asr: ■ Qwen3 ASR model unloaded — no active sessions remain"
                 )
 
-    await broadcast(
-        f"[INFO] sessions: ■ Session {session_id[:8]} ended ({len(active_sessions)} remaining)"
-    )
+    if session is not None:
+        await broadcast(f"[INFO] sessions: ■ Session {session_id[:8]} ended", current_user)
     return {"message": "Session ended"}
 
 
@@ -1159,7 +1204,8 @@ async def analyze_speech(current_user: CurrentUser, audio: UploadFile = File(...
         await broadcast(
             f"[INFO] asr: ✓ Transcribed {words} words — "
             f"stutter={'yes' if result.get('stutter_flag') else 'no'}  "
-            f"rate={result.get('disfluency_rate', 0):.2%}"
+            f"rate={result.get('disfluency_rate', 0):.2%}",
+            current_user,
         )
         return result
 
@@ -1190,7 +1236,7 @@ async def text_to_speech(req: TTSRequest, current_user: CurrentUser):
 
         audio_data = wav_bytes.read()
         await broadcast(
-            f"[INFO] tts: ✓ Generated {len(audio_data) // 1024} KB of audio"
+            f"[INFO] tts: ✓ Generated {len(audio_data) // 1024} KB of audio", current_user
         )
         return PlainResponse(content=audio_data, media_type="audio/wav")
     except Exception as e:
@@ -1203,10 +1249,24 @@ async def text_to_speech(req: TTSRequest, current_user: CurrentUser):
 # ==========================================
 
 
+@app.post("/api/events/ticket")
+@limiter.limit("60/minute")
+async def create_event_ticket(request: Request, current_user: CurrentUser):
+    """A one-shot ticket for EventSource, which cannot send an Authorization header."""
+    return {"ticket": _issue_sse_ticket(current_user), "expires_in": SSE_TICKET_TTL_S}
+
+
 @app.get("/api/events")
-async def sse_events(request: Request):
+async def sse_events(request: Request, ticket: Optional[str] = None):
+    """Status stream. Needs a ticket from POST /api/events/ticket (or a normal bearer token)."""
+    user_id = _redeem_sse_ticket(ticket) if ticket else None
+    if user_id and not await run_in_threadpool(db.get_user_by_id, user_id):
+        user_id = None
+    if not user_id:
+        user_id = get_current_user(request)  # 401 for anonymous callers
+
     queue: asyncio.Queue = asyncio.Queue(maxsize=200)
-    _sse_clients.add(queue)
+    _sse_clients[queue] = user_id
 
     async def event_generator():
         try:
@@ -1221,7 +1281,7 @@ async def sse_events(request: Request):
         except asyncio.CancelledError:
             pass
         finally:
-            _sse_clients.discard(queue)
+            _sse_clients.pop(queue, None)
 
     return StreamingResponse(
         event_generator(),
@@ -1235,14 +1295,22 @@ async def sse_events(request: Request):
 
 
 @app.get("/api/status")
-async def get_system_status():
-    return {
-        "llm_server_running": await run_in_threadpool(_llama_is_healthy),
-        "active_enrichments": _active_enrichments,
-        "sessions_with_asr": 1 if _stt is not None else 0,
-        "active_sessions": len(active_sessions),
-        "models": {"device": get_device(), "loaded": models.loaded_models()},
-    }
+async def get_system_status(request: Request):
+    """Anonymous callers get only whether the LLM server is up; signed-in users get the rest."""
+    body = {"llm_server_running": await run_in_threadpool(_llama_is_healthy)}
+    try:
+        get_current_user(request)
+    except HTTPException:
+        return body
+    body.update(
+        {
+            "active_enrichments": _active_enrichments,
+            "sessions_with_asr": 1 if _stt is not None else 0,
+            "active_sessions": len(active_sessions),
+            "models": {"device": get_device(), "loaded": models.loaded_models()},
+        }
+    )
+    return body
 
 
 # ==========================================
