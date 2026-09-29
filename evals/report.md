@@ -19,7 +19,9 @@ regenerates the full one from a local run.
 - **Prompt sets** (`qp_pipeline/prompts.py`, chosen with `QP_PROMPT_SET`):
   `baseline` (the original prompts), `nohint` (baseline without the "reasoning steps of 5 words"
   line), `grounded` (extractive rules, short answers), `fewshot` (grounded + one worked example
-  from an unrelated domain), `combined` / `combined_fewshot` (question and answer from one call).
+  from an unrelated domain), `bloom_fewshot` (`fewshot` with the three tiers worded as Bloom's
+  Remember / Understand / Apply-Analyze, see below), `combined` / `combined_fewshot` (question and
+  answer from one call).
 - **Grounding** = share of the answer's word stems that appear in the source chunk (1.0 = fully
   extractive). **meta-ref** counts questions/answers that say "the passage/text/…" or "according to".
 
@@ -77,6 +79,52 @@ run-to-run variance is unmeasured.
    this directly (no run with the rule relaxed), so treat it as a hypothesis.
 8. **VRAM:** peak 3.0 GB (LFM) to 3.6 GB (Sharp/MiniCPM) with bge + NLI loaded, so all except
    Nanbeige (5.3 GB) leave plenty of room on an 8 GB card.
+
+## Bloom + few-shot (`bloom_fewshot`)
+
+`fewshot` produces almost only Remember-level questions, so `bloom_fewshot` rewords the three stored
+tiers (the database only allows Easy/Medium/Hard) as Remember / Understand / Apply-Analyze, adds a
+worked example for each tier and lets Hard answers run to 70 words. The run below used the same
+chunks, budget and models as the `fewshot` rows above. **E/M/H** is the stored tier of the accepted
+questions; **R/U/A** is a free, rule-based guess at the Bloom level from the question wording
+(`bloom_stem` in `eval_enrichment.py`; noisy, use it to compare sets rather than to grade a question).
+
+| model | prompts | accepted / rejected | grounding | answer words | E/M/H | R/U/A (stem) |
+|---|---|---|---|---|---|---|
+| sharp-minicpm5 | fewshot | 10 / 9 | 0.946 | 12.1 | 9/1/0 | 10/0/0 |
+| sharp-minicpm5 | **bloom_fewshot** | **11** / 6 | 0.958 | 11.3 | 9/1/1 | 9/1/1 |
+| lfm2.5-2.6b | fewshot | 9 / 10 | 0.883 | 21.8 | 6/2/1 | 7/0/2 |
+| lfm2.5-2.6b | **bloom_fewshot** | 7 / 12 | 0.913 | 21.4 | 6/1/0 | 5/1/1 |
+
+**Verdict: `bloom_fewshot` is not adopted; `fewshot` stays the default.** The criteria fixed before
+the run were: accepted within 1–2 of `fewshot`, grounding still about 0.9 or higher, and clearly more
+non-Easy questions (at least 3 of about 10). The first two held (Sharp +1, LFM −2; grounding 0.96 and
+0.91). The third did not: Sharp went from 1 to 2 non-Easy questions and LFM from 3 to 1, which is
+within noise, and the only Hard question (Sharp) is a clumsy two-part question, not a scenario. The
+prompt change did not change the level of the questions the models write.
+
+**Why the level does not move.** The rejection table records the tier of every rejected candidate:
+
+| run | Medium accepted / rejected by why-how rule | Hard accepted / rejected by why-how rule |
+|---|---|---|
+| sharp-minicpm5 / fewshot | 1 / 3 | 0 / 3 |
+| sharp-minicpm5 / bloom_fewshot | 1 / 2 | 1 / 0 (1 refused in pass 2) |
+| lfm2.5-2.6b / fewshot | 2 / 2 | 1 / 1 |
+| lfm2.5-2.6b / bloom_fewshot | 1 / 2 | 0 / 1 |
+
+Two separate things limit Medium/Hard output, and neither is fixed by wording:
+
+1. **The models write few Hard candidates in the first place** (2–3 per run for Sharp, out of 5 chunks).
+   These are 2–3B models; asked for a scenario grounded only in the chunk, they mostly write a fact question.
+2. **The `AnswerValidator` rule** "a question starting with why/how needs a causal word in the
+   *answer*" rejected 6 of the 7 Medium/Hard candidates in Sharp/`fewshot`, and it also rejects short
+   extractive answers to Easy "how …" questions (2–3 per run). Because the `grounded`-family prompts
+   ask for short extractive answers, the rule and the prompts pull against each other. Still one run
+   per cell, so this is strong evidence, not proof.
+
+**Next step if question level matters:** test the validator rule relaxed (for example, check for a
+causal word in the source quote instead of the answer) with `fewshot` and `bloom_fewshot`, and repeat
+each cell 2–3 times. A larger model is the other lever, but only models up to about 4B are registered in the harness because bge, NLI and Docling share the 8 GB GPU.
 
 ## Recommendation
 

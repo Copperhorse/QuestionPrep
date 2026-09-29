@@ -58,6 +58,30 @@ META_REF = re.compile(r"\b(the|this)\s+(passage|text|chunk|section|excerpt|docum
 HEDGE = re.compile(r"\b(likely|possibly|perhaps|may|might|could|probably)\b", re.I)
 
 
+# Rough Bloom level of a question from its wording alone. No LLM involved, so it is free and
+# repeatable, but noisy: use it to compare prompt sets, not to grade single questions.
+BLOOM_LEVELS = ("Remember", "Understand", "Apply/Analyze")
+_ANALYZE = re.compile(r"\b(compare[sd]?|contrast|differ\w*|difference|what would|what happens if|would happen|suppose|"
+                      r"trade-?offs?|versus|vs\.?|rather than|instead of|unlike)\b|\bif\b.*\b(were|was|had|removed|replaced|used)\b", re.I)
+_QUANTITY = re.compile(r"^\s*how (many|much|long|large|big|often)\b", re.I)
+_UNDERSTAND = re.compile(r"^\s*(how|why)\b|\b(explain|describe|purpose|reason for|role of)\b", re.I)
+
+
+def bloom_stem(question: str) -> str:
+    if _ANALYZE.search(question):
+        return "Apply/Analyze"
+    if _QUANTITY.search(question):
+        return "Remember"
+    return "Understand" if _UNDERSTAND.search(question) else "Remember"
+
+
+def bloom_counts(questions) -> dict:
+    counts = dict.fromkeys(BLOOM_LEVELS, 0)
+    for q in questions:
+        counts[bloom_stem(q)] += 1
+    return counts
+
+
 # ----------------------------------------------------------------------------- helpers
 
 
@@ -281,6 +305,7 @@ def analyze(db_path: Path, chunk_texts):
         "rejection_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
         "metadata_failed_chunks": reasons.get("Metadata generation failed", 0),
         "difficulty": {d: sum(1 for q in qs if q["difficulty"] == d) for d in ("Easy", "Medium", "Hard")},
+        "bloom_stem": bloom_counts(q["question_text"] for q in qs),
         "answer_words_mean": mean("words"),
         "answer_over_3_sentences": sum(a["sentences"] > 3 for a in answers),
         "grounding_chunk_mean": mean("coverage_chunk"),
@@ -312,20 +337,33 @@ def write_samples(db_path: Path, out: Path, record):
 # ---------------------------------------------------------------------------- report
 
 
+def _bloom_from_db(db_path: Path) -> dict:
+    import sqlite3
+
+    con = sqlite3.connect(str(db_path))
+    try:
+        return bloom_counts(r[0] for r in con.execute("SELECT question_text FROM chunk_questions"))
+    finally:
+        con.close()
+
+
 def build_report(tag_filter: str = ""):
     runs = [json.loads(p.read_text()) for p in sorted(RESULTS.glob("*.json")) if p.name != "ingestion.json"]
     runs = [r for r in runs if tag_filter in r["tag"]]
     head = ("| run | model | prompts | budget | status | accepted | rejected | accept % | grounding (mean) | <0.7 | meta-ref Q/A | dup | ans words | "
-            "min | s/accepted | VRAM peak |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+            "E/M/H | R/U/A (stem) | min | s/accepted | VRAM peak |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     rows = []
     for r in runs:
         m = r["metrics"]
         secs = r.get("seconds", 0)
         per = round(secs / m["accepted"], 1) if m["accepted"] else "-"
+        d = m["difficulty"]
+        bloom = m.get("bloom_stem") or _bloom_from_db(RESULTS / f"{r['run']}.db")  # older runs: recompute
         rows.append(
             f"| {r['tag']} | {r['model']} | {r['prompt_set']} | {r['budget']} | {r['status']} | {m['accepted']} | {m['rejected']} | "
             f"{round(100 * m['acceptance']) if m['acceptance'] is not None else '-'} | {m['grounding_chunk_mean']} | {m['answers_below_0.7_grounding']} | "
             f"{m['meta_reference_questions']}/{m['meta_reference_answers']} | {m['duplicate_questions']} | {m['answer_words_mean']} | "
+            f"{d['Easy']}/{d['Medium']}/{d['Hard']} | {'/'.join(str(bloom[k]) for k in BLOOM_LEVELS)} | "
             f"{round(secs / 60, 1)} | {per} | {r.get('vram_peak_mib', '-')} |"
         )
     text = head + "\n" + "\n".join(rows) + "\n"

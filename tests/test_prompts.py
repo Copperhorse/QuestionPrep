@@ -31,7 +31,7 @@ def test_baseline_prompts_are_unchanged():
 
 
 def test_registry_and_default():
-    assert {"baseline", "nohint", "grounded", "fewshot", "combined", "combined_fewshot"} <= set(PROMPT_SETS)
+    assert {"baseline", "nohint", "grounded", "fewshot", "bloom_fewshot", "combined", "combined_fewshot"} <= set(PROMPT_SETS)
     assert all(ps.name == name for name, ps in PROMPT_SETS.items())
     assert DEFAULT_PROMPT_SET in PROMPT_SETS
 
@@ -59,13 +59,13 @@ def test_nohint_only_removes_the_reasoning_hint():
     assert base.answer("q", "t", "x" * 30) == nohint.answer("q", "t", "x" * 30)
 
 
-@pytest.mark.parametrize("name", ["grounded", "fewshot", "combined", "combined_fewshot"])
+@pytest.mark.parametrize("name", ["grounded", "fewshot", "bloom_fewshot", "combined", "combined_fewshot"])
 def test_strict_sets_forbid_meta_references_and_extras(name):
     ps = get_prompt_set(name)
     q = ps.combined_qa("t", "c", 2, "prose").user if ps.combined else ps.questions("t", "c", "Easy", "i", 2).user
     assert '"the passage"' in q and "Self-contained" in q
     a = (ps.combined_qa("t", "c", 2, "prose").user if ps.combined else ps.answer("q", "t", "x" * 30).user)
-    assert "at most 45 words" in a and "NOT_ENOUGH_INFORMATION" in a and "No hedging" in a
+    assert "at most " in a and "NOT_ENOUGH_INFORMATION" in a and "o hedging" in a
 
 
 def test_difficulty_levels_are_cognitive_not_topical():
@@ -107,3 +107,22 @@ def test_combined_output_is_filtered_by_level_and_count():
     per_diff = 1  # 60 tokens -> 1 per level
     assert sorted(o["difficulty"] for o in out) == ["Easy", "Hard", "Medium"] and len(out) == 3 * per_diff
     assert all(o["answer"] == "A." for o in out)
+
+
+def test_bloom_fewshot_keeps_the_stored_tiers_but_names_bloom_levels():
+    ps = get_prompt_set("bloom_fewshot")
+    levels = ps.difficulty_instructions("prose")
+    assert list(levels) == ["Easy", "Medium", "Hard"]  # the DB only allows these three
+    assert "REMEMBER" in levels["Easy"] and "UNDERSTAND" in levels["Medium"] and "APPLY" in levels["Hard"]
+    assert "everything needed must still be in the chunk" in levels["Hard"]
+    assert ps.difficulty_instructions("math") == get_prompt_set("baseline").difficulty_instructions("math")
+
+
+def test_bloom_fewshot_shows_all_three_tiers_and_allows_longer_hard_answers():
+    ps = get_prompt_set("bloom_fewshot")
+    q = ps.questions("TARGET", "ctx", "Hard", "lvl", 1).user
+    assert all(f'"difficulty": "{d}"' in q for d in ("Easy", "Medium", "Hard"))
+    assert "different topic" in q and "three consecutive" in q
+    a = ps.answer("q", "t", "x" * 30).user
+    assert "at most 70 words" in a and "different topic" in a
+    assert "at most 45 words" in get_prompt_set("fewshot").answer("q", "t", "x" * 30).user  # fewshot unchanged

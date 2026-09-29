@@ -211,6 +211,8 @@ class GroundedPrompts(NoHintPrompts):
     short answers that may only restate the source quote."""
 
     name = "grounded"
+    question_rules = _GROUNDED_QUESTION_RULES
+    answer_rules = _GROUNDED_ANSWER_RULES
 
     def difficulty_instructions(self, content_type: str) -> Dict[str, str]:
         if content_type == "math":
@@ -232,7 +234,7 @@ class GroundedPrompts(NoHintPrompts):
 Write up to {per_diff} '{difficulty}' question(s). Level: {instruction}.
 
 ### RULES
-{_GROUNDED_QUESTION_RULES}
+{self.question_rules}
 {self._examples()}
 ### OUTPUT (JSON only)
 {{"qa_pairs": [ {{"question": "...", "source_quote": "...", "difficulty": "{difficulty}"}} ]}}
@@ -258,7 +260,7 @@ Write up to {per_diff} '{difficulty}' question(s). Level: {instruction}.
 {question}
 
 ### RULES
-{_GROUNDED_ANSWER_RULES}
+{self.answer_rules}
 {self._answer_examples()}"""
         return Prompt(system, user)
 
@@ -284,10 +286,10 @@ Write up to {per_diff} question(s) for EACH level, each with a model answer:
 {level_lines}
 
 ### QUESTION RULES
-{_GROUNDED_QUESTION_RULES}
+{self.question_rules}
 
 ### ANSWER RULES (the answer must be supported by that question's source_quote)
-{_GROUNDED_ANSWER_RULES}
+{self.answer_rules}
 {self._examples()}
 ### OUTPUT (JSON only)
 {{"qa_pairs": [ {{"question": "...", "source_quote": "...", "answer": "...", "difficulty": "Easy|Medium|Hard"}} ]}}
@@ -352,6 +354,81 @@ BAD (never do this):
 """
 
 
+# ------------------------------------------------------------------------ bloom + few-shot
+
+# Bloom's taxonomy squeezed into the three stored tiers (the DB only allows Easy/Medium/Hard).
+# Apply/Analyze stays grounded: the situation is new, but every fact needed comes from the chunk.
+_BLOOM_DIFFICULTY = {
+    "Easy": "REMEMBER — a single fact, definition, name or number that the chunk states outright",
+    "Medium": "UNDERSTAND — explain how or why something works, exactly as the chunk explains it "
+    "(one mechanism or one cause)",
+    "Hard": "APPLY / ANALYZE — a short situation or a comparison (\"what would happen if…\", \"how does X "
+    "differ from Y\", \"which of these applies when…\") whose answer combines two or more facts the chunk "
+    "states; everything needed must still be in the chunk",
+}
+
+_BLOOM_QUESTION_RULES = """\
+1. Answerable from the TARGET TEXT CHUNK alone. Do not use outside knowledge.
+2. Self-contained: a reader who has not seen the chunk must understand the question. Never write
+   "the passage", "the text", "the chunk", "the section", "the author", "the figure", or "according to".
+   Name the concept explicitly instead.
+3. One concept per question. No two-part questions.
+4. "source_quote" is copied word for word from the chunk (one to three consecutive sentences, at least
+   40 characters) and contains everything needed to answer. A Hard question may need all three sentences.
+5. Each question targets a different fact or mechanism.
+6. Do not write answers here."""
+
+_BLOOM_ANSWER_RULES = """\
+1. As short as the question allows, at most 70 words. Easy answers are one sentence.
+2. Use ONLY what the KEY PASSAGE says. Reuse its own terms, names and numbers. Do not add examples,
+   purposes, benefits, background or comparisons that it does not state.
+3. For how/why questions, state the mechanism in the passage's own causal wording.
+4. Start directly with the substance. Do not repeat the question. Do not write "the passage", "the text",
+   "the source" or "according to".
+5. No hedging (never "likely", "may", "possibly", "could").
+6. If the KEY PASSAGE does not answer the question, output EXACTLY: NOT_ENOUGH_INFORMATION"""
+
+
+class BloomFewShotPrompts(FewShotPrompts):
+    """Few-shot prompts whose three tiers follow Bloom's taxonomy (Remember / Understand /
+    Apply-Analyze) instead of Recall / Explain / Connect."""
+
+    name = "bloom_fewshot"
+    question_rules = _BLOOM_QUESTION_RULES
+    answer_rules = _BLOOM_ANSWER_RULES
+
+    def difficulty_instructions(self, content_type: str) -> Dict[str, str]:
+        if content_type == "math":
+            return super().difficulty_instructions(content_type)
+        return dict(_BLOOM_DIFFICULTY)
+
+    def _examples(self) -> str:
+        return f"""
+### EXAMPLE (different topic, do not reuse its wording)
+Chunk: "{_EXAMPLE_CHUNK}"
+GOOD:
+ {{"question": "What does the Calvin cycle use to fix carbon dioxide into glucose?", "source_quote": "The Calvin cycle then uses ATP and NADPH to fix carbon dioxide into glucose.", "difficulty": "Easy"}}
+ {{"question": "How does chlorophyll release oxygen in the light-dependent reactions?", "source_quote": "In the light-dependent reactions, chlorophyll absorbs light and splits water, releasing oxygen.", "difficulty": "Medium"}}
+ {{"question": "How do the light-dependent reactions differ from the Calvin cycle in what they do?", "source_quote": "In the light-dependent reactions, chlorophyll absorbs light and splits water, releasing oxygen. The Calvin cycle then uses ATP and NADPH to fix carbon dioxide into glucose.", "difficulty": "Hard"}}
+BAD (never do this):
+ {{"question": "According to the passage, why is photosynthesis important?", ...}}  <- refers to "the passage" and asks for something the chunk does not state
+ {{"question": "Which stage would stop first if no light reached the chloroplast?", ...}}  <- looks like a scenario, but the chunk never says where ATP and NADPH come from
+"""
+
+    def _answer_examples(self) -> str:
+        return """
+### EXAMPLES (different topic)
+KEY PASSAGE: "The Calvin cycle then uses ATP and NADPH to fix carbon dioxide into glucose."
+QUESTION: What does the Calvin cycle use to fix carbon dioxide into glucose?
+GOOD: The Calvin cycle uses ATP and NADPH to fix carbon dioxide into glucose.
+
+KEY PASSAGE: "In the light-dependent reactions, chlorophyll absorbs light and splits water, releasing oxygen. The Calvin cycle then uses ATP and NADPH to fix carbon dioxide into glucose."
+QUESTION: How do the light-dependent reactions differ from the Calvin cycle in what they do?
+GOOD: The light-dependent reactions use chlorophyll to absorb light and split water, releasing oxygen, while the Calvin cycle uses ATP and NADPH to fix carbon dioxide into glucose.
+BAD: The light-dependent reactions are more important because they power the whole plant. (adds things the passage does not say)
+"""
+
+
 # ---------------------------------------------------------------------------- registry
 
 PROMPT_SETS: Dict[str, PromptSet] = {
@@ -361,6 +438,7 @@ PROMPT_SETS: Dict[str, PromptSet] = {
         NoHintPrompts(),
         GroundedPrompts(),
         FewShotPrompts(),
+        BloomFewShotPrompts(),
         CombinedPrompts(),
         CombinedFewShotPrompts(),
     )

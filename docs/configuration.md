@@ -33,7 +33,7 @@ loader yet (planned in Phase 3.1), so export them in your shell or service unit.
 | `LLAMA_API_URL` | `http://$LLAMA_HOST:$LLAMA_PORT/v1` | Base URL used by the Enricher client. |
 | `LLAMA_MODEL_NAME` | `lfm-2.5-1.2b` | Model name sent in requests (llama-server ignores it). |
 | `LLM_TIMEOUT_S` | `120` | Per-request read timeout. Raise it on CPU-only machines. |
-| `QP_PROMPT_SET` | `fewshot` | Enrichment prompt set: `baseline` (the original prompts), `nohint`, `grounded`, `fewshot`, `combined`, `combined_fewshot`. Defined in `qp_pipeline/prompts.py`; compared in [evals/report.md](../evals/report.md). |
+| `QP_PROMPT_SET` | `fewshot` | Enrichment prompt set: `baseline` (the original prompts), `nohint`, `grounded`, `fewshot`, `bloom_fewshot`, `combined`, `combined_fewshot`. Defined in `qp_pipeline/prompts.py`; compared in [evals/report.md](../evals/report.md). |
 
 ## Models and scoring
 
