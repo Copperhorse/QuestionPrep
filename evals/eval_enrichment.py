@@ -202,7 +202,8 @@ def ensure_base_db():
 # ------------------------------------------------------------------------------ one run
 
 
-def run_one(model: str, prompt_set: str, budget: int, chunks, tag: str, validator, timeout_s: int = 3600):
+def run_one(model: str, prompt_set: str, budget: int, chunks, tag: str, validator, timeout_s: int = 3600,
+            verifier: str = "new"):
     from qp_core.DBManager import DBManager
     from qp_pipeline import Enricher
     from qp_pipeline.prompts import get_prompt_set
@@ -217,7 +218,7 @@ def run_one(model: str, prompt_set: str, budget: int, chunks, tag: str, validato
         file_id = con.execute("SELECT file_id FROM files").fetchone()["file_id"]
         chunk_texts = {r["chunk_id"]: r["content"] for r in con.execute("SELECT chunk_id, content FROM chunks")}
 
-    record = {"run": run_id, "tag": tag, "model": model, "prompt_set": prompt_set, "budget": budget,
+    record = {"run": run_id, "tag": tag, "model": model, "prompt_set": prompt_set, "budget": budget, "verifier": verifier,
               "chunks": chunks, "status": "ok", "error": ""}
     vram_before = gpu_used_mib()
 
@@ -238,7 +239,13 @@ def run_one(model: str, prompt_set: str, budget: int, chunks, tag: str, validato
         with LlamaServer(model, budget, RESULTS / f"{run_id}.llama.log"), VramSampler() as vram:
             llm = CountingLLM(f"http://127.0.0.1:{PORT}/v1", timeout=float(os.environ.get("LLM_TIMEOUT_S", "240")),
                               prompts=get_prompt_set(prompt_set))
-            manager = Enricher.EnrichmentManager(db_path=str(scratch), llm=llm, validator=validator)
+            if verifier == "legacy":  # the pre-verify.py checks for prose as well as math
+                manager = Enricher.EnrichmentManager(db_path=str(scratch), llm=llm, validator=validator)
+            else:
+                from qp_pipeline import verify
+
+                manager = Enricher.EnrichmentManager(db_path=str(scratch), llm=llm, validator=validator,
+                                                     verifier=verify.PairVerifier(), verify_llm=(verifier == "new+judge"))
             started = time.time()
             try:
                 manager.enrich_single_file(file_id)
@@ -383,6 +390,8 @@ def main():
     run.add_argument("--budgets", default="1024")
     run.add_argument("--chunks", default="core", help="core | smoke | comma-separated chunk_index values")
     run.add_argument("--tag", default="exp")
+    run.add_argument("--verifier", choices=["legacy", "new", "new+judge"], default="new",
+                     help="how question/answer pairs are checked (legacy = the checks before verify.py)")
     run.add_argument("--cooldown", type=int, default=COOLDOWN_S, help="seconds to let the GPU rest after each run (0 = off)")
     rep = sub.add_parser("report")
     rep.add_argument("--tag", default="")
@@ -404,7 +413,7 @@ def main():
             print(f"\ncooling down {args.cooldown}s before the next run", flush=True)
             time.sleep(args.cooldown)
         print(f"\n=== {model} | {prompt_set} | budget {budget} | chunks {chunks}", flush=True)
-        r = run_one(model, prompt_set, budget, chunks, args.tag, validator)
+        r = run_one(model, prompt_set, budget, chunks, args.tag, validator, verifier=args.verifier)
         m = r["metrics"]
         print(f"    {r['status']}  {r.get('seconds', '-')}s  accepted={m['accepted']} rejected={m['rejected']} "
               f"grounding={m['grounding_chunk_mean']} vram_peak={r.get('vram_peak_mib')} {r['error']}", flush=True)

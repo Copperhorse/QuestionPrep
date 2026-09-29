@@ -39,6 +39,35 @@ class PromptSet:
     # written for LFM2.5; `nohint` removes it.
     reasoning_hint = "If you reason before answering, keep each reasoning step to 5 words or fewer. "
 
+    # ---- optional check: does the answer answer the question, and does the quote back it up?
+
+    def judge(self, question: str, answer: str, quote: str) -> Prompt:
+        system = "You are a strict grader of question-answer pairs. You compare an answer with a source quote. Output ONLY valid JSON."
+        user = f"""\
+### SOURCE QUOTE
+{quote}
+
+### QUESTION
+{question}
+
+### ANSWER
+{answer}
+
+### TASK
+Grade the ANSWER. Work in this order:
+1. "asked_for": in 3 to 8 words, what kind of thing does the QUESTION ask for (a number, a name, a reason,
+   a purpose, a method, a difference, ...)?
+2. "answer_gives": in 3 to 8 words, what kind of thing does the ANSWER actually give?
+3. "answers_question": true only if "answer_gives" is the same kind of thing as "asked_for" AND the ANSWER
+   is more than a repetition of the QUESTION's own words.
+4. "unsupported": list every claim in the ANSWER that the SOURCE QUOTE does not state (empty list if none).
+5. "supported": true only if "unsupported" is empty.
+
+### OUTPUT (JSON only)
+{{"asked_for": "...", "answer_gives": "...", "answers_question": true, "unsupported": [], "supported": true}}
+"""
+        return Prompt(system, user)
+
     # ---- stage 1: metadata
 
     def metadata(self, text: str, context: str) -> Prompt:

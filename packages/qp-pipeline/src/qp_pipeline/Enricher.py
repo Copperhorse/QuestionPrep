@@ -42,6 +42,7 @@ Path(CHROMA_DIR).mkdir(parents=True, exist_ok=True)
 
 from qp_core import models
 from qp_core.DBManager import DBManager
+from qp_pipeline import verify
 from qp_pipeline.prompts import PromptSet, get_prompt_set
 
 # ---------------- CONFIG ----------------
@@ -55,6 +56,7 @@ MAX_WORKERS = 1
 
 # LLM client hardening. The openai library's defaults (10 min read timeout, 2 retries) let a
 # hung llama server stall a run for half an hour per call.
+JUDGE_ANSWER_TOKENS = 220  # a short JSON object with two one-line notes and a claim list
 LLM_TIMEOUT_S = float(os.environ.get("LLM_TIMEOUT_S", "120"))
 LLM_MAX_RETRIES = 1
 LLM_HEALTH_TIMEOUT_S = 5.0  # per-file health probe
@@ -100,6 +102,7 @@ logger = logging.getLogger("Enricher")
 
 
 def _quote_is_grounded(quote: str, content: str) -> tuple[bool, str]:
+    # Superseded by verify.locate_quote; kept as the pre-verify baseline for evals/eval_verifier.py.
     quote = quote.strip()
     if len(quote) < QUOTE_MIN_CHARS:
         return False, f"Quote too short ({len(quote)} chars, min {QUOTE_MIN_CHARS})"
@@ -543,6 +546,23 @@ class LLMClient:
             candidates.append(item)
         return self._deduplicate_candidates(candidates)
 
+    def judge_pair(self, question: str, answer: str, quote: str) -> Optional[Dict[str, bool]]:
+        """Ask the served model whether the answer answers the question and is backed by the quote.
+
+        Returns {"answers_question": bool, "supported": bool}, or None when the reply has no
+        verdict (the pair is then left as the deterministic checks judged it). The two booleans are
+        read straight from the text: small models often add stray braces that JSON repair misreads.
+        """
+        prompt = self.prompts.judge(question, answer, quote)
+        text = self._chat(prompt.system, prompt.user, JUDGE_ANSWER_TOKENS)
+        verdict: Dict[str, bool] = {}
+        for key in ("answers_question", "supported"):
+            m = re.search(rf'"{key}"\s*:\s*(true|false)', text, re.IGNORECASE)
+            if not m:
+                return None
+            verdict[key] = m.group(1).lower() == "true"
+        return verdict
+
     def generate_reference_answer(
         self, question: str, chunk_content: str, source_quote: str = ""
     ) -> str:
@@ -557,11 +577,21 @@ class EnrichmentManager:
         db_path: Optional[str] = None,
         llm: Optional[LLMClient] = None,
         validator: Optional["AnswerValidator"] = None,
+        verifier: Optional[Any] = None,
+        verify_llm: Optional[bool] = None,
     ):
+        """`validator` / `verifier` are anything with `.validate(question, answer, chunk, quote)`.
+        The validator checks math chunks; the verifier (verify.PairVerifier) checks prose. Injecting
+        only a validator replaces both, which keeps tests free of models. `verify_llm` (default:
+        QP_VERIFY_LLM=1) adds one LLM call per surviving pair to judge it."""
         logger.info("🚀 Starting Optimized Two-Pass Pipeline...")
         self.db = DBManager(db_path or DB_PATH)
         self.llm = llm or LLMClient(LLAMA_API_URL)
         self.validator = validator or AnswerValidator()
+        self.verifier = verifier or (validator if validator is not None else verify.PairVerifier())
+        if verify_llm is None:
+            verify_llm = os.environ.get("QP_VERIFY_LLM", "").strip().lower() in ("1", "true", "yes")
+        self.verify_llm = verify_llm
 
     def _process_chunk(self, chunk: Dict, context_str: str) -> Tuple[bool, str]:
         """
@@ -656,17 +686,19 @@ class EnrichmentManager:
                     )
                     continue
             else:
-                is_grounded, reason = _quote_is_grounded(source_quote, content)
-                if not is_grounded:
+                # The stored quote becomes the exact chunk text, never the model's paraphrase.
+                span = verify.locate_quote(source_quote, content)
+                if span is None:
                     rejected_qa.append(
                         {
                             "level": level,
                             "question": question,
                             "answer": "",
-                            "reason": f"Weak quote: {reason}",
+                            "reason": "Weak quote: not found in chunk",
                         }
                     )
                     continue
+                source_quote = cand["source_quote"] = span
 
             # Combined prompt sets already return the answer with the question.
             answer = (cand.get("answer") or "").strip() or self.llm.generate_reference_answer(
@@ -687,40 +719,6 @@ class EnrichmentManager:
                 )
                 continue
 
-            if source_quote and ctype != "math":
-                answer_words = _content_words(answer)
-                quote_words = _content_words(source_quote)
-                if answer_words and quote_words:
-                    overlap = len(answer_words & quote_words) / len(answer_words)
-                    if overlap < 0.12:
-                        sentences = [
-                            s.strip()
-                            for s in re.split(r"(?<=[.!?])\s+", content)
-                            if len(s.strip()) >= 25
-                        ]
-                        best_sent, best_overlap = "", 0.0
-                        for sent in sentences:
-                            sent_words = _content_words(sent)
-                            if sent_words:
-                                sent_overlap = len(answer_words & sent_words) / len(
-                                    answer_words
-                                )
-                                if sent_overlap > best_overlap:
-                                    best_overlap, best_sent = sent_overlap, sent
-                        if best_overlap >= 0.20 and best_sent:
-                            source_quote = best_sent
-                            cand["source_quote"] = best_sent
-                        else:
-                            rejected_qa.append(
-                                {
-                                    "level": level,
-                                    "question": question,
-                                    "answer": answer,
-                                    "reason": "Quote/answer mismatch",
-                                }
-                            )
-                            continue
-
             if DEFLECTION_PATTERN.search(answer):
                 rejected_qa.append(
                     {
@@ -732,9 +730,14 @@ class EnrichmentManager:
                 )
                 continue
 
-            is_valid, reason = self.validator.validate(
-                question, answer, content, source_quote
-            )
+            checker = self.validator if ctype == "math" else self.verifier
+            is_valid, reason = checker.validate(question, answer, content, source_quote)
+            if is_valid and self.verify_llm and ctype != "math":
+                verdict = self.llm.judge_pair(question, answer, source_quote)
+                if verdict and not verdict["answers_question"]:
+                    is_valid, reason = False, "LLM judge: answer does not answer the question"
+                elif verdict and not verdict["supported"]:
+                    is_valid, reason = False, "LLM judge: answer not supported by the quote"
             if is_valid:
                 cand["answer"] = answer
                 cand["type"] = DIFFICULTY_TYPE.get(level, "Fact")
