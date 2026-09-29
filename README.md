@@ -1,275 +1,73 @@
 # QuestionPrep
 
-A comprehensive question preparation and interview coaching platform powered by AI and voice recognition. QuestionPrep leverages advanced natural language processing, vector embeddings, and speech-to-text technologies to help users prepare for interviews with real-time feedback and stress detection.
+Interview practice built from your own documents. Upload a PDF, let a local LLM turn it into
+interview questions with reference answers, then answer them by typing or speaking. Each answer is
+scored against the reference (lexical + embedding + NLI), the difficulty adapts to how you are
+doing, and a browser-side model watches your voice for stress signals.
 
-## Overview
+Everything runs locally: FastAPI backend, SQLite + ChromaDB storage, a `llama serve` process for
+question generation, and sentence-transformers / Docling / Qwen3-ASR for the rest.
 
-QuestionPrep is an AI-driven interview preparation system that combines several key technologies:
-
-- **Speech Recognition**: Converts user speech to text using advanced ASR models
-- **Question Generation**: Generates interview questions with intelligent chunking and enrichment
-- **Vector Search**: RAG (Retrieval-Augmented Generation) capabilities using ChromaDB
-- **Stress Detection**: Real-time stress level monitoring during interview simulations
-- **Web Interface**: Interactive web application for conducting mock interviews
-- **Machine Learning Models**: Multiple ML models (Logistic Regression, Random Forest, XGBoost) for analysis
-
-## Tech Stack
-
-### Languages
-- **Python** (21.8%) - Core backend logic and ML pipelines
-- **Jupyter Notebook** (63.8%) - Data analysis and exploration
-- **JavaScript** (6%) - Frontend interactivity and stress detection
-- **HTML** (5.1%) - Web templates
-- **CSS** (2.5%) - Styling
-- **Shell** (0.8%) - Scripting and automation
-
-### Key Technologies
-- **FastAPI** - Web framework for the orchestrator service
-- **Uvicorn** - ASGI server
-- **Whisper/Qwen3-ASR** - Speech-to-text models
-- **ChromaDB** - Vector database for semantic search
-- **ONNX** - Machine learning model format
-- **Docling** - Document processing and OCR
-- **Pydantic** - Data validation
-
-## Project Structure
+## How it works
 
 ```
-QuestionPrep/
-├── apps/                          # Web applications
-│   └── orchestrator/              # Main FastAPI application
-│       ├── main.py               # FastAPI server entry point
-│       ├── rate_limiting.py       # Rate limiting logic
-│       ├── static/                # Static assets
-│       │   ├── css/               # Stylesheets
-│       │   ├── js/                # JavaScript (app, interview, stress-detector)
-│       │   └── models/            # ONNX ML models
-│       └── templates/             # HTML templates (auth, interview, profile)
-│
-├── packages/                      # Reusable packages
-│   ├── qp-core/                   # Core utilities
-│   │   └── src/qp_core/
-│   │       ├── DBManager.py       # Database management
-│   │       ├── VectorStore.py     # Vector DB operations
-│   │       ├── SimHashHandler.py  # Similarity hashing
-│   │       ├── IDGenerator.py     # Unique ID generation
-│   │       └── CSVManager.py      # CSV operations
-│   │
-│   ├── qp-pipeline/               # Data processing pipeline
-│   │   └── src/qp_pipeline/
-│   │       ├── ingester.py        # Data ingestion
-│   │       ├── MarkdownChunker.py # Document chunking
-│   │       ├── Embedder.py        # Text embeddings
-│   │       ├── Enricher.py        # Data enrichment
-│   │       ├── ChunkEvaluator.py  # Quality evaluation
-│   │       ├── docling_ocr.py     # OCR processing
-│   │       └── game_loop.py       # Interview simulation loop
-│   │
-│   └── qp-voice/                  # Voice processing
-│       └── src/qp_voice/
-│           ├── speech_to_text.py  # ASR functionality
-│           └── text_to_speech.py  # TTS functionality
-│
-├── qp_notebooks/                  # Interactive notebooks and analysis
-│   └── src/
-│       ├── test.py                # Testing notebooks
-│       └── __marimo__/            # Marimo notebook sessions
-│
-├── data/                          # Data storage
-│   ├── chroma_store/              # Vector database
-│   ├── rag_staging.db             # Staging database
-│   └── server_log.txt             # Server logs
-│
-├── scripts/                       # Automation scripts
-│   └── enrichment.sh              # Data enrichment automation
-│
-├── Qwen3-ASR-0.6B/                # ASR model files
-│
-├── pyproject.toml                 # Main project configuration
-├── uv.lock                        # Dependency lock file
-└── test.db                        # Test database
-
+PDF ──► ingest ──► chunks ──► Generate (LLM, two passes) ──► questions ──► interview ──► results
+        Docling    SQLite      metadata → questions →          SQLite      bge + NLI      SQLite
+        + SimHash              answers → validation                        scoring
 ```
 
-## Key Components
+See [docs/architecture.md](docs/architecture.md) for the full picture.
 
-### 1. **Orchestrator Service** (`apps/orchestrator/`)
-The main FastAPI application that serves the web interface and coordinates between different modules:
-- Interview simulation and management
-- Authentication (JWT tokens, bcrypt hashing)
-- Rate limiting for API endpoints
-- Real-time stress detection via WebSockets
-- ML model inference on the frontend (ONNX models)
+## Repository layout
 
-### 2. **QP Core** (`packages/qp-core/`)
-Core utilities for system operations:
-- **DBManager**: SQL database operations and migrations
-- **VectorStore**: ChromaDB operations for semantic search
-- **SimHashHandler**: Duplicate detection via similarity hashing
-- **IDGenerator**: Unique identifier generation
-- **CSVManager**: CSV file handling
+| Path | What it is | Docs |
+|---|---|---|
+| [`apps/orchestrator/`](apps/orchestrator) | FastAPI app: API, HTML pages, static JS/CSS, service worker | [README](apps/orchestrator/README.md), [frontend](docs/frontend.md), [API](docs/api.md) |
+| [`packages/qp-core/`](packages/qp-core) | SQLite access, auth tokens, device selection, model registry, reconcile | [README](packages/qp-core/README.md) |
+| [`packages/qp-pipeline/`](packages/qp-pipeline) | Ingestion, chunking, LLM enrichment, embeddings, interview scoring | [README](packages/qp-pipeline/README.md) |
+| [`packages/qp-voice/`](packages/qp-voice) | Speech-to-text, disfluency detection, text-to-speech | [README](packages/qp-voice/README.md) |
+| [`tests/`](tests) | pytest suite (no GPU / LLM needed) and Node tests for the front end | [README](tests/README.md) |
+| [`evals/`](evals) | Scripts that measure model / prompt quality (not run by CI) | [README](evals/README.md) |
+| [`scripts/`](scripts) | Operational scripts: enrichment runner, Chroma reconcile, legacy one-offs | [README](scripts/README.md) |
+| [`data/`](data) | Runtime state: SQLite DB, Chroma store, logs, JWT secret (git-ignored) | [README](data/README.md), [data model](docs/data-model.md) |
+| [`docs/`](docs) | Architecture, configuration, API, development notes, roadmap | [index](docs/README.md) |
+| [`tools/`](tools) | Standalone dev helpers | [tcn-dev-server](tools/tcn-dev-server/README.md) |
+| [`qp_notebooks/`](qp_notebooks) | Marimo notebook for exploration | [README](qp_notebooks/README.md) |
 
-### 3. **QP Pipeline** (`packages/qp-pipeline/`)
-Data processing and question generation pipeline:
-- **Ingester**: Load documents from various sources
-- **MarkdownChunker**: Intelligent document chunking
-- **Embedder**: Generate vector embeddings
-- **Enricher**: Enhance questions with metadata
-- **ChunkEvaluator**: Evaluate chunk quality
-- **docling_ocr**: OCR and document understanding
+## Quick start
 
-### 4. **QP Voice** (`packages/qp-voice/`)
-Voice processing capabilities:
-- **Speech-to-Text**: Convert audio to text using Whisper/Qwen3-ASR
-- **Text-to-Speech**: Convert text responses to audio
-
-### 5. **Interactive Notebooks** (`qp_notebooks/`)
-Marimo-powered interactive analysis and exploration notebooks for data analysis and model testing.
-
-## Features
-
-✅ **AI-Powered Interview Questions** - Automatically generates relevant interview questions from documents  
-✅ **Real-time Speech Recognition** - Converts spoken answers to text in real-time  
-✅ **Stress Detection** - Analyzes stress levels during mock interviews  
-✅ **Vector Search (RAG)** - Semantic search for relevant questions and feedback  
-✅ **Persistent Storage** - SQLite database for user profiles and session history  
-✅ **Authentication** - Secure user authentication with JWT tokens  
-✅ **Interactive Web UI** - User-friendly interface for mock interviews  
-✅ **ML Model Integration** - Multiple classification models for analysis  
-
-## Getting Started
-
-### Prerequisites
-- Python 3.13+
-- [uv](https://github.com/astral-sh/uv) package manager
-
-### Installation
+Requirements: Python 3.13, [uv](https://docs.astral.sh/uv/), a `llama serve` binary on `PATH`
+(llama.cpp), a GGUF model file, `ffmpeg` for audio decoding, and preferably an NVIDIA GPU.
 
 ```bash
-# Clone the repository
-git clone https://github.com/Copperhorse/QuestionPrep.git
-cd QuestionPrep
+uv sync                                   # installs every workspace package + dev tools
 
-# Install dependencies using uv
-uv sync
+# Point the app at your model (see docs/configuration.md for everything else)
+export LLAMA_MODEL=~/models/your-model.gguf
 
-# Install workspace packages
-uv run pip install -e packages/qp-core packages/qp-pipeline packages/qp-voice
-```
-
-### Running the Application
-
-```bash
-# Start the FastAPI server
 uv run uvicorn apps.orchestrator.main:app --reload
-
-# Access the application
-# Open http://localhost:8000 in your browser
+# open http://localhost:8000, sign up, upload a PDF, press Generate, start an interview
 ```
 
-### Running Notebooks
+The app starts `llama serve` itself the first time you press Generate. To run enrichment without
+the web app: `bash scripts/enrichment.sh`.
+
+## Common tasks
 
 ```bash
-# Install and run Marimo notebooks
-uv run marimo run qp_notebooks/src/test.py
+uv run pytest                    # unit + API tests, ~40 s, no GPU or LLM
+uv run pytest -m gpu             # scoring cases against the real bge / NLI models
+uv run pytest -m llm             # smoke test against a running llama server
+uv run ruff check .              # lint
+uv run python scripts/reconcile_chroma.py          # check SQLite ↔ Chroma consistency
+uv run python evals/eval_game_loop.py              # scoring report on labelled answers
 ```
 
-## Project Dependencies
+More in [docs/development.md](docs/development.md).
 
-### Core Dependencies
-- `datasets` - Dataset handling
-- `docling` - Document processing and OCR
-- `faster-whisper` - Fast speech-to-text
-- `fastapi` - Web framework
-- `uvicorn` - ASGI server
-- `pydantic` - Data validation
-- `python-jose` - JWT authentication
-- `passlib[bcrypt]` - Password hashing
-- `slowapi` - Rate limiting
+## Status
 
-### Workspace Packages
-- `qp-core` - Core utilities
-- `qp-pipeline` - Data pipeline
-- `qp-voice` - Voice processing
-- `qp-notebooks` - Interactive notebooks
-
-## Configuration
-
-All configuration is managed through `pyproject.toml`. The project uses UV's workspace feature to manage multiple packages:
-
-```toml
-[tool.uv.workspace]
-members = ["packages/*", "apps/*", "qp_notebooks"]
-```
-
-## Database Schema
-
-The system uses SQLite for persistent storage (`test.db`) with support for:
-- User profiles and authentication
-- Interview session history
-- Question bank
-- Session logs and analytics
-
-## API Endpoints
-
-The Orchestrator service provides REST API endpoints for:
-- User authentication
-- Mock interview management
-- Question retrieval
-- Session analytics
-- Stress level monitoring
-
-## Machine Learning Models
-
-QuestionPrep includes pre-trained models for classification:
-- **Logistic Regression** (logistic_regression.onnx)
-- **Random Forest** (random_forest.onnx)
-- **XGBoost** (xgboost.onnx)
-
-These models run directly in the browser using ONNX.js.
-
-## Performance Features
-
-- **Rate Limiting**: Implemented via `slowapi` to prevent API abuse
-- **Caching**: Vector embeddings cached in ChromaDB
-- **Async Processing**: FastAPI async support for concurrent requests
-- **WASM Models**: ML models compiled to WebAssembly for browser execution
-
-## Development
-
-### Running Tests
-```bash
-# Execute test notebooks and modules
-uv run pytest qp_notebooks/src/test.py
-```
-
-### Project Structure
-This project uses a monorepo structure with:
-- `apps/` - Deployable applications
-- `packages/` - Shared libraries
-- `qp_notebooks/` - Data science and analysis notebooks
-
-## Roadmap
-
-- Enhanced stress detection algorithms
-- Multi-language support
-- Advanced analytics dashboard
-- Mobile app integration
-- Custom question banking
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit issues and pull requests.
-
-## License
-
-This project is open source and available on GitHub.
-
-## Support
-
-For issues, questions, or suggestions, please visit the [GitHub Issues](https://github.com/Copperhorse/QuestionPrep/issues) page.
-
----
-
-**Last Updated:** May 2026  
-**Repository:** [Copperhorse/QuestionPrep](https://github.com/Copperhorse/QuestionPrep)
+Phase 1 (auth, device selection, llama lifecycle) and Phase 2 (tests + CI, upload validation,
+consistent deletion, persisted results, model registry, LLM hardening, authenticated SSE) are
+done. What is planned next is in [docs/NEXT-PHASES.md](docs/NEXT-PHASES.md); known scoring
+weaknesses are listed in [docs/development.md](docs/development.md#known-issues).

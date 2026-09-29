@@ -1,6 +1,6 @@
 # Lint scope: real errors only (syntax, undefined names, unused imports/variables).
 # Style rules are deliberately not enforced (no drive-by refactors).
-extend-exclude = ["qp_notebooks", "app.py", "apps.zip", "apps/orchestrator/rate_limiting.py"]
+extend-exclude = ["qp_notebooks", "tools"]
 
 [lint]
 # E402 is left out until task 3.1 removes the sys.path hacks that cause it.
@@ -8,6 +8,6 @@ select = ["E7", "E9", "F"]
 
 [lint.per-file-ignores]
 # Pre-existing, unrelated to the current work; delete these lines when the files are next touched.
-"packages/qp-core/src/qp_core/migrate.py" = ["F841"]
+"scripts/legacy/migrate_csv_to_db.py" = ["F841"]
 "packages/qp-voice/src/qp_voice/text_to_speech.py" = ["F401"]
 "evals/eval_mini_pipeline.py" = ["E741"]

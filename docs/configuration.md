@@ -1,0 +1,55 @@
+# Configuration
+
+Everything is configured through environment variables; all are optional. There is no `.env`
+loader yet (planned in Phase 3.1), so export them in your shell or service unit.
+
+## Paths and process
+
+| Variable | Default | Effect |
+|---|---|---|
+| `QP_DATA_DIR` | `<repo>/data` | Where the API keeps the SQLite DB, uploads, llama log and JWT secret. Used by the API and `scripts/reconcile_chroma.py`. **Not yet honoured** by `Enricher` / `Embedder` (they use `RAG_PROJECT_ROOT` / the repo path). |
+| `RAG_PROJECT_ROOT` | repo root | Root used by `qp_pipeline.Enricher` to find `data/rag_staging.db`. |
+| `QP_HOST`, `QP_PORT` | `127.0.0.1`, `8000` | Only for `python apps/orchestrator/main.py`. |
+| `ALLOWED_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | CORS origins, comma-separated. |
+
+## Security
+
+| Variable | Default | Effect |
+|---|---|---|
+| `QP_JWT_SECRET` | generated into `data/.jwt_secret` (mode 0600) | Token signing secret. Set it for any shared deployment. |
+| `QP_TOKEN_TTL_SECONDS` | `604800` (7 days) | Token lifetime. |
+| `QP_MAX_UPLOAD_MB` | `50` | Upload size limit. |
+
+## LLM server (`llama serve`)
+
+| Variable | Default | Effect |
+|---|---|---|
+| `LLAMA_CMD` | `llama serve` | Command used to start the server. |
+| `LLAMA_MODEL` | `/home/copper/models/Sharp-MiniCPM5-2B-Q8_K_M.gguf` | GGUF model path (**machine-specific default, set it**). |
+| `LLAMA_HOST`, `LLAMA_PORT` | `localhost`, `8080` | Where the server listens and where clients connect. |
+| `LLAMA_NGL` | `99` | GPU layers (`-ngl`). Ignored without a GPU. |
+| `LLAMA_REASONING_BUDGET` | `4096` | Thinking-token budget; also sizes `max_tokens` for every request. `-1` = unlimited, `0` = no thinking. |
+| `LLAMA_EXTRA_ARGS` | empty | Extra arguments appended to the command, e.g. `--ctx-size 8192`. |
+| `LLAMA_API_URL` | `http://$LLAMA_HOST:$LLAMA_PORT/v1` | Base URL used by the Enricher client. |
+| `LLAMA_MODEL_NAME` | `lfm-2.5-1.2b` | Model name sent in requests (llama-server ignores it). |
+| `LLM_TIMEOUT_S` | `120` | Per-request read timeout. Raise it on CPU-only machines. |
+
+## Models and scoring
+
+| Variable | Default | Effect |
+|---|---|---|
+| `QP_DEVICE` | auto (`cuda` → `mps` → `cpu`) | Force the torch device, e.g. `cpu`, `cuda:1`. |
+| `QP_PRELOAD` | off | `1` loads bge / NLI / Docling in the background at start-up. |
+| `QP_INDEX_EMBEDDINGS` | on | `0` skips writing embeddings to Chroma after enrichment. |
+| `SCORING_NEUTRAL_FLOOR` | `0.35` | Minimum multiplier applied to a neutral-NLI answer's score. |
+
+## `scripts/enrichment.sh`
+
+Reads `LLAMA_MODEL`, `LLAMA_HOST`, `LLAMA_PORT`, `LLAMA_NGL`, `LLAMA_REASONING_BUDGET`; reuses an
+already-running server and only stops one it started itself.
+
+## Constants that are still in code
+
+Session TTL (30 min), upload chunk size, rate limits (signup 5/min, login 10/min, ingest 5/min,
+generate 10/min, ticket 60/min), SSE ticket lifetime (30 s), scoring thresholds in
+`qp_pipeline/game_loop.py` and validator thresholds in `qp_pipeline/Enricher.py`.

@@ -2,7 +2,7 @@
 # download-icons.sh — Download Lucide icons relative to script location
 
 # 1. Get the directory where this script actually lives
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # apps/orchestrator
 ICONS_DIR="$PROJECT_ROOT/static/icons/lucide"
 
 # 2. Create the directory

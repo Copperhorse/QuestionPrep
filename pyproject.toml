@@ -1,7 +1,7 @@
 [project]
 name = "questionprep"
 version = "0.1.0"
-description = "Add your description here"
+description = "Interview practice generated from your own documents (local LLM, voice, stress detection)"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

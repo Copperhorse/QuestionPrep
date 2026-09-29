@@ -1,15 +1,24 @@
-# Python-generated files
+# Python
 __pycache__/
 *.py[oc]
 build/
 dist/
 wheels/
 *.egg-info
-data/rag_staging.db-shm
-data/rag_staging.db-wal
-Qwen3-ASR-0.6B/
-# Virtual environments
 .venv
 .python-version
-data/.jwt_secret
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+
+# Runtime state: SQLite DB, Chroma store, uploads, llama log, JWT secret (see data/README.md)
+data/*
+!data/README.md
+
+# Local model weights and generated eval output
+Qwen3-ASR-0.6B/
 evals/results/
+
+# tools/tcn-dev-server keeps a local copy of the ONNX runtime files
+tools/tcn-dev-server/static/

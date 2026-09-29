@@ -3,7 +3,7 @@
 #  install-onnx-local.sh
 #  Sets up onnxruntime-web for local development on your laptop.
 #
-#  Run:  chmod +x install-onnx-local.sh && ./install-onnx-local.sh
+#  Run (from apps/orchestrator):  bash scripts/install-onnx-local.sh
 #
 #  What this does:
 #    1. Checks Node.js / npm are available
@@ -36,7 +36,7 @@ echo -e "${GREEN}  ONNX Runtime Web — Local Setup              ${NC}"
 echo -e "${GREEN}══════════════════════════════════════════════${NC}"
 
 # ── 1. Detect project root ────────────────────────────────────────────────────
-# Run this script from your Flask project root.
+# Run this from apps/orchestrator (the folder that contains static/).
 PROJECT_ROOT="$(pwd)"
 STATIC_JS="$PROJECT_ROOT/static/js"
 STATIC_MODELS="$PROJECT_ROOT/static/models"
