@@ -1,6 +1,6 @@
 # QuestionPrep — next phases (plan for Claude Code)
 
-> **Status (2026-09-29):** Step 0 and Phase 2 (2.1–2.7) are complete on branch `phase-2`. Phases 3 and 4 are open. Decisions D1, D2 and D4 were taken at their defaults; D3 is still open.
+> **Status (2026-09-30):** Step 0 and Phase 2 (2.1–2.7) are complete on branch `phase-2`. Phases 3 and 4 are open. Decisions D1, D2 and D4 were taken at their defaults; D3 is still open. Off-plan work done on `phase-2` (prompt sets, `fewshot` default, `verify.py`, eval harness and gold set) is summarised in `evals/report.md`; its open follow-ups are task **3.6**.
 
 Written after the Phase 1 patch (auth, GPU selection, llama lifecycle, enrichment-loop fix, file-scoped interviews).
 Hand this file to Claude Code on the machine that has the repo, GPU and models.
@@ -121,7 +121,7 @@ Order: **2.1 first** (tests protect everything after it). 2.2–2.7 are independ
 
 ## Phase 3 — Structure, hardening, frontend
 
-Order: **3.1 → 3.2**. 3.2 needs 2.1 and 2.5 done. 3.3–3.5 independent.
+Order: **3.1 → 3.2**. 3.2 needs 2.1 and 2.5 done. 3.3–3.6 independent (3.6 can start first).
 
 ### 3.1 Packaging and central config — effort M
 **Why** `current_file.parents[4]` plus `sys.path.append` in `Embedder`, `Enricher`, `game_loop`, `ingester`, and `PROJECT_ROOT = BASE_DIR.parents[1]` in `main.py` **[V]**. Hardcoded `/home/copper/...` defaults in `main.py` and `enrichment.sh` **[V]**. `Enricher.py` used to swallow its own import error, so imports are fragile.
@@ -131,7 +131,7 @@ Order: **3.1 → 3.2**. 3.2 needs 2.1 and 2.5 done. 3.3–3.5 independent.
 **Done when** a fresh clone with only a `.env` runs `uvicorn …` and `uv run -m qp_pipeline.Enricher`; `grep -rn "parents\[\|/home/copper\|sys.path"` finds nothing outside `.env.example` and docs.
 
 ### 3.2 Split `game_loop.py` (1,436 lines) — effort M–L
-**Why** It mixes the scoring engine, web session and the Rich terminal UI. `_quote_is_grounded` is duplicated in `Enricher.py` **[V]**.
+**Why** It mixes the scoring engine, web session and the Rich terminal UI. `_quote_is_grounded` is duplicated in `Enricher.py` **[V]** (note: the Enricher copy is now only the pre-`verify.py` baseline for `evals/eval_verifier.py`; prose chunks use `verify.locate_quote`, so decide whether the `game_loop.py` copy should move to `qp_core/text.py` or be replaced by it).
 **Do** Pure move, no behaviour change: `scoring/` (LogicEngine, NLI helpers), `session.py` (InterviewSession, InterviewContext), `terminal_ui.py` (TerminalInterview, `main`). Shared `_quote_is_grounded` → `qp_core/text.py`. Delete `qp_pipeline/VectorStore.py`: only `Embedder.QAVectorStore` is used and the two have different schemas **[V: no importers of VectorStore.py]**.
 **Done when** the 2.1 suite passes unchanged; `git diff -M` shows moves and import edits only.
 
@@ -158,6 +158,19 @@ Order: **3.1 → 3.2**. 3.2 needs 2.1 and 2.5 done. 3.3–3.5 independent.
 - **⚠ D2 (revisit)**: only if the app will be reachable beyond localhost, move the token to an HttpOnly `SameSite=Strict` cookie plus a CSRF header check. That removes the token from JS (XSS) and lets `EventSource` authenticate natively.
 **Done when** a legacy-hash user logs in and their hash is upgraded; a token issued before logout → 401; tests for each.
 
+### 3.6 Verifier follow-ups: paraphrase, one-word errors and NLI — effort M
+**Why** `qp_pipeline/verify.py` (prose chunks, since `6a8fbae`; measured in `evals/report.md`) checks provenance and lexical support of short extractive answers. Two measured limits **[V]**:
+- On the 34 game-loop cases (`evals/scoring_cases.py`, run by `evals/eval_verifier_cases.py`) it accepts 2 of the 7 answers that should pass (old lexical → bge → NLI chain: 4) and 1 of the 12 that should fail (old: 0). It rejects true paraphrases (a number such as "two hosts" that the source only implies; the rare-term check firing on inflected verbs such as "calculates"), and it passes a one-word meaning change ("added to" instead of "multiplied by" the Value matrix).
+- The gold set (`evals/corpus/gold_qa.json`) has no verb or operator swaps, so it never measured that. Only one such case exists (the game-loop critical error), so any claim about it rests on n = 1.
+Ad-hoc runs on 2026-09-30 (not committed, re-create them): on the game-loop cases NLI entailment (`cross-encoder/nli-deberta-v3-xsmall`, whole reference as premise) separates should-pass from should-fail with AUROC 0.95 and catches the swap (entailment 0.05, contradiction 0.85); HHEM-2.1-Open misses it (0.84) and scores paraphrases low. On the gold set (short answers against a chunk or quote) the same NLI model is at chance for real bad pairs (AUROC 0.54–0.55) because short answers come out "neutral". So NLI seems right for long, paraphrased answers and wrong for short extractive ones, but that has not been tested on one-word errors in realistic data.
+**Do**
+- **Test data first.** Add verb / operator / comparative swap negatives to `build_gold_set.py` `synthesize()` (seeded, `synthetic=true`; e.g. multiplied↔added, increases↔decreases, before↔after; avoid swaps that stay true, such as encoder↔decoder for a shared fact), regenerate `gold_qa.json`, and re-run `evals/eval_verifier.py`. Expect the verifier's false-accept to rise; record it, do not tune yet.
+- **Commit the evidence.** Extend `eval_verifier_cases.py` with NLI (entailment and contradiction) and HHEM columns, whole source as premise, so the numbers above are reproducible.
+- **Test NLI only where it works.** Apply it to answers of at least N content words (choose N before looking at results; the game-loop answers run about 49–132 words), premise = the chunk, also trying the question + answer as one declarative claim. Write the decision rule first, for example: adopt only if it removes at least half of the swap negatives among long answers while rejecting at most 3% of the long good pairs; otherwise record the result and add no NLI gate. Do not touch `verify.py` thresholds in the same step.
+- **Known rough edges, fix only against a fresh held-out set** (thresholds so far were tuned on the gold set): the number rule on implied counts, and the rare-term check on inflected forms (strip common suffixes before asking the tokenizer). A held-out set means a new PDF with at least one code or table chunk, generated and read pair by pair as in `evals/report.md` ("Held-out run").
+- **Variance and quality.** Repeat the `s5` held-out runs 2–3 times before trusting differences of one or two questions. Two questions stay open and unmeasured: whether practising these questions improves interview performance, and why Hard questions are still rare (2–3B generators conflate two facts; the verifier cannot see that).
+**Done when** the swap negatives are in the gold set with old/new numbers in `evals/report.md`; a committed script reproduces the NLI/HHEM numbers on the game-loop cases; the NLI decision is recorded with its pre-declared rule; `uv run pytest` passes.
+
 ---
 
 ## Phase 4 — Operations, docs, model quality
@@ -175,6 +188,7 @@ README (setup, GPU, env-var table), architecture doc (ingest → chunk → evalu
 - `data/server_log.txt` is truncated on every start (`open(LLAMA_LOG, "w")`) **[V]**: rotate instead.
 
 ### 4.4 Model and prompt evaluation — effort M–L
+> **Status:** a first pass is done and written up in `evals/report.md` (four models, seven prompt sets, two reasoning budgets, five chunks of one paper; default is now the `fewshot` prompt set). Still open: the 3–5 PDF corpus, human rating of 30 sampled questions and repeat runs (see 3.6).
 On a fixed corpus of 3–5 PDFs, compare LFM2.5-1.2B, Sharp-MiniCPM5-2B, Gemma-4-E2B at reasoning budgets 0 / 1024 / 4096. Metrics: accepted-question rate, rejection-reason mix, latency, VRAM, and human rating of 30 sampled questions. Output `evals/report.md`, pick the default, adapt the Enricher prompts (drop the LFM-specific "5 words per reasoning step" line if the winner doesn't need it **[I]**). Reuse your existing benchmarking harness where it fits.
 
 ### 4.5 Scoring calibration (optional) — effort M
@@ -195,7 +209,7 @@ Difficulty adaptation uses hand-set constants: EMA `alpha = 0.3`, Hard above 0.7
 | D4 | **Chroma has no reader on the web path.** Every Generate embeds all Q/A pairs, but the only code that queries Chroma is the terminal debug panel (`game_loop.py`, `chroma.query`) **[V: grep of all uploaded files; `VectorIndexer.search` has no caller]**. Keep indexing for planned features (semantic search, retrieval-grounded feedback), or make it optional/off? | Keep indexing, behind `QP_INDEX_EMBEDDINGS` (default on). 2.3 becomes low priority if you choose "off" |
 
 ## Out of scope / not planned
-`MarkdownChunker` internals (not reviewed); Docling tuning; sharing generated questions between users; the browser TCN model's training pipeline.
+Larger (8B) generator or judge experiments (declined 2026-09-30); MiniCheck and a judge-by-generator table (considered, not run); `MarkdownChunker` internals (not reviewed); Docling tuning; sharing generated questions between users; the browser TCN model's training pipeline.
 
 ## Dependency order
-`0 → 2.1 → {2.2, 2.3, 2.4, 2.6, 2.7} and 2.5 → 3.1 → 3.2`; `3.3`, `3.4`, `3.5` any time after 2.1; Phase 4 after Phase 3 (4.4 can run any time after Step 0).
+`0 → 2.1 → {2.2, 2.3, 2.4, 2.6, 2.7} and 2.5 → 3.1 → 3.2`; `3.3`, `3.4`, `3.5`, `3.6` any time after 2.1; Phase 4 after Phase 3 (4.4 can run any time after Step 0).
