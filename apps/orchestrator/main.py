@@ -57,7 +57,7 @@ from qp_core.IDGenerator import IDGenerator
 from qp_core.SimHashHandler import SimHashHandler
 from qp_pipeline.ChunkEvaluator import ChunkEvaluator
 from qp_pipeline.Embedder import VectorIndexer
-from qp_pipeline.Enricher import EnrichmentManager
+from qp_pipeline.Enricher import EnrichmentManager, LLMUnavailable
 from qp_pipeline.game_loop import InterviewSession
 from qp_pipeline.ingester import ingest
 from qp_pipeline.MarkdownChunker import ChunkConfig, MarkdownChunker
@@ -682,6 +682,13 @@ def run_enrichment_task(file_id: str):
         logger.info(f"Enrichment + indexing complete for file {file_id[:8]}.")
         emit(f"[INFO] enricher: ✓ Enrichment + indexing complete for {file_id[:8]}")
 
+    except LLMUnavailable as e:
+        # Not the file's fault: nothing was rejected and the file stays pending for a re-run.
+        logger.error(f"Enrichment aborted for {file_id[:8]}: {e}")
+        emit(
+            f"[ERROR] enricher: ✗ LLM server unavailable — enrichment of {file_id[:8]} stopped "
+            f"and the file was left unprocessed. Press Generate again once the server is back. ({e})"
+        )
     except Exception as e:
         logger.error(f"Enrichment task failed for {file_id}: {e}")
         emit(f"[ERROR] enricher: ✗ Enrichment failed for {file_id[:8]}: {e}")

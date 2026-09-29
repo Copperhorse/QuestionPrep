@@ -926,6 +926,11 @@ class DBManager:
                 ),
             )
 
+    def delete_enrichment(self, chunk_id: str) -> None:
+        """Forget a chunk's enrichment so it counts as not yet attempted."""
+        with self._connection() as con:
+            con.execute("DELETE FROM chunk_enrichments WHERE chunk_id = ?", (chunk_id,))
+
     def get_questions_for_chunk(self, chunk_id: str) -> List[Dict[str, Any]]:
         sql = """
             SELECT q.question_id, q.chunk_id, q.question_text, q.answer_text,

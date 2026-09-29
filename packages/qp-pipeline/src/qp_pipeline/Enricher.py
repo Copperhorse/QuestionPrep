@@ -8,12 +8,15 @@ import logging
 import os
 import re
 import sys
+import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Set, Tuple
+from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
+import httpx
 import numpy as np
+import openai
 from json_repair import repair_json
 from openai import OpenAI
 from rapidfuzz import fuzz
@@ -48,6 +51,19 @@ LLAMA_API_URL = os.environ.get(
 MODEL_NAME = os.environ.get("LLAMA_MODEL_NAME", "lfm-2.5-1.2b")  # llama-server ignores it
 
 MAX_WORKERS = 1
+
+# LLM client hardening. The openai library's defaults (10 min read timeout, 2 retries) let a
+# hung llama server stall a run for half an hour per call.
+LLM_TIMEOUT_S = float(os.environ.get("LLM_TIMEOUT_S", "120"))
+LLM_MAX_RETRIES = 1
+LLM_HEALTH_TIMEOUT_S = 5.0  # per-file health probe
+# Same variable the API uses to start `llama serve --reasoning-budget`. llama-server counts
+# thinking tokens against max_tokens, so every request must allow budget + the answer itself.
+REASONING_BUDGET = int(os.environ.get("LLAMA_REASONING_BUDGET", "4096"))
+UNLIMITED_REASONING_CAP = 8192  # max_tokens allowance for thinking when the budget is -1
+METADATA_ANSWER_TOKENS = 800
+QUESTIONS_ANSWER_TOKENS = 1000
+REFERENCE_ANSWER_TOKENS = 500
 
 QUOTE_MATCH_THRESHOLD = 60.0
 DEDUP_SIMILARITY_THRESHOLD = 80
@@ -242,9 +258,105 @@ class AnswerValidator:
         return (self.MIN_SENTENCES <= count <= self.MAX_SENTENCES), count
 
 
+class LLMUnavailable(RuntimeError):
+    """The LLM server could not be reached, timed out, or answered with a 5xx.
+
+    This says nothing about the chunk being processed, so callers must NOT record a rejection for
+    it: they abort the file and leave its chunks pending so a later run retries them.
+    """
+
+
+_THINK_BLOCK = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL | re.IGNORECASE)
+
+
+def _strip_thinking(content: str) -> str:
+    """Drop inline <think> blocks (servers started with --reasoning-format none leave them in
+    `content`; an unterminated block means the budget ran out mid-thought)."""
+    return _THINK_BLOCK.sub("", content).strip()
+
+
 class LLMClient:
-    def __init__(self, base_url: str, api_key: str = "no-key"):
-        self.client = OpenAI(base_url=base_url, api_key=api_key)
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str = "no-key",
+        timeout: float = LLM_TIMEOUT_S,
+        max_retries: int = LLM_MAX_RETRIES,
+    ):
+        self.client = OpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            timeout=httpx.Timeout(timeout, connect=5.0),
+            max_retries=max_retries,
+        )
+        self.stats = self._empty_stats()
+
+    # ---------------- transport ----------------
+
+    @staticmethod
+    def _empty_stats() -> Dict[str, float]:
+        return {"calls": 0, "seconds": 0.0, "prompt_tokens": 0, "completion_tokens": 0}
+
+    def reset_stats(self) -> None:
+        self.stats = self._empty_stats()
+
+    @staticmethod
+    def _max_tokens(answer_tokens: int) -> int:
+        budget = REASONING_BUDGET if REASONING_BUDGET >= 0 else UNLIMITED_REASONING_CAP
+        return budget + answer_tokens
+
+    def check_health(self) -> None:
+        """Raise LLMUnavailable unless the server answers /v1/models right now."""
+        try:
+            self.client.with_options(timeout=LLM_HEALTH_TIMEOUT_S, max_retries=0).models.list()
+        except openai.APIError as e:
+            raise LLMUnavailable(f"LLM server is not responding: {e}") from e
+
+    def _chat(self, sys_prompt: str, user_prompt: str, answer_tokens: int) -> str:
+        """
+        One chat completion. Returns the text of `message.content` only (`reasoning_content` is
+        never parsed); "" when the model produced no usable content.
+        Raises LLMUnavailable for transport failures, timeouts and 5xx; any other error
+        (e.g. a 400 for one oversized request) is the request's problem and yields "".
+        """
+        started = time.monotonic()
+        try:
+            response = self.client.chat.completions.create(
+                model=MODEL_NAME,
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.1,
+                max_tokens=self._max_tokens(answer_tokens),
+                extra_body={"top_k": 50, "repetition_penalty": 1.05},
+            )
+        except (openai.APIConnectionError, openai.RateLimitError) as e:
+            # APITimeoutError is a subclass of APIConnectionError
+            raise LLMUnavailable(f"LLM server unreachable or too slow: {e}") from e
+        except openai.APIStatusError as e:
+            if e.status_code >= 500:
+                raise LLMUnavailable(f"LLM server error {e.status_code}: {e}") from e
+            logger.error(f"LLM rejected the request ({e.status_code}): {e}")
+            return ""
+        except Exception as e:
+            logger.error(f"LLM Error: {e}")
+            return ""
+
+        elapsed = time.monotonic() - started
+        usage = getattr(response, "usage", None)
+        self.stats["calls"] += 1
+        self.stats["seconds"] += elapsed
+        self.stats["prompt_tokens"] += getattr(usage, "prompt_tokens", 0) or 0
+        self.stats["completion_tokens"] += getattr(usage, "completion_tokens", 0) or 0
+
+        choice = response.choices[0]
+        if choice.finish_reason == "length":
+            logger.warning(
+                f"LLM hit max_tokens ({self._max_tokens(answer_tokens)}) after {elapsed:.1f}s; "
+                "output may be empty or cut off"
+            )
+        return _strip_thinking(choice.message.content or "")
 
     def _extract_json(self, text: str) -> Dict[str, Any]:
         fenced = re.search(r"```json\s*(\{.*\})\s*```", text, re.DOTALL)
@@ -269,26 +381,10 @@ class LLMClient:
         logger.error(f"JSON Parse Error: unrecoverable | Raw: {text[:100]}...")
         return {}
 
-    def _call_model(self, sys_prompt: str, user_prompt: str) -> Dict[str, Any]:
-        try:
-            response = self.client.chat.completions.create(
-                model=MODEL_NAME,
-                messages=[
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                temperature=0.1,
-                extra_body={
-                    "top_k": 50,
-                    "repetition_penalty": 1.05,
-                },
-            )
-            content = response.choices[0].message.content
-            return self._extract_json(content)
-
-        except Exception as e:
-            logger.error(f"LLM Error: {e}")
-            return {}
+    def _call_model(
+        self, sys_prompt: str, user_prompt: str, answer_tokens: int = METADATA_ANSWER_TOKENS
+    ) -> Dict[str, Any]:
+        return self._extract_json(self._chat(sys_prompt, user_prompt, answer_tokens))
 
     def _deduplicate_candidates(self, candidates: List[Dict]) -> List[Dict]:
         seen_qs: List[str] = []
@@ -410,7 +506,7 @@ class LLMClient:
    ]
    }}
    """
-        return self._call_model(sys_prompt, user_prompt)
+        return self._call_model(sys_prompt, user_prompt, METADATA_ANSWER_TOKENS)
 
     def generate_question_candidates(self, chunk: Dict, context_str: str) -> List[Dict]:
         estimated_tokens = chunk.get("estimated_tokens", 150)
@@ -460,7 +556,7 @@ Generate up to {per_diff} '{difficulty}' questions ({instruction}).
 Output ONLY:
 {{"qa_pairs": [ {{"question": "...", "source_quote": "...", "difficulty": "{difficulty}"}}, ... ] }}
 """
-            result = self._call_model(sys_prompt, user_prompt)
+            result = self._call_model(sys_prompt, user_prompt, QUESTIONS_ANSWER_TOKENS)
             raw = result.get("qa_pairs", [])
 
             if not raw and result:
@@ -523,31 +619,43 @@ Rules (must follow exactly):
 6. If the text gives specific values, thresholds, or named techniques, include them.
 7. If the core subject is completely absent from the source text, output EXACTLY: NOT_ENOUGH_INFORMATION
 """
-        try:
-            response = self.client.chat.completions.create(
-                model=MODEL_NAME,
-                messages=[
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                temperature=0.1,
-                max_tokens=500,
-                extra_body={"top_k": 50, "repetition_penalty": 1.05},
-            )
-            return response.choices[0].message.content.strip()
-        except Exception as e:
-            logger.error(f"Answer generation failed: {e}")
-            return ""
+        return self._chat(sys_prompt, user_prompt, REFERENCE_ANSWER_TOKENS)
 
 
 class EnrichmentManager:
-    def __init__(self):
+    def __init__(
+        self,
+        db_path: Optional[str] = None,
+        llm: Optional[LLMClient] = None,
+        validator: Optional["AnswerValidator"] = None,
+    ):
         logger.info("🚀 Starting Optimized Two-Pass Pipeline...")
-        self.db = DBManager(DB_PATH)
-        self.llm = LLMClient(LLAMA_API_URL)
-        self.validator = AnswerValidator()
+        self.db = DBManager(db_path or DB_PATH)
+        self.llm = llm or LLMClient(LLAMA_API_URL)
+        self.validator = validator or AnswerValidator()
 
     def _process_chunk(self, chunk: Dict, context_str: str) -> Tuple[bool, str]:
+        """
+        Enrich one chunk. Raises LLMUnavailable if the server fails; in that case nothing is
+        left behind for the chunk (no rejection rows, no enrichment row), so it stays pending.
+        """
+        self.llm.reset_stats()
+        try:
+            return self._process_chunk_impl(chunk, context_str)
+        except LLMUnavailable:
+            # get_pending_files() treats an enrichment row as "attempted"; drop it.
+            self.db.delete_enrichment(chunk["chunk_id"])
+            raise
+        finally:
+            st = self.llm.stats
+            if st["calls"]:
+                logger.info(
+                    f"Chunk {chunk['chunk_id'][:8]}: {st['calls']} LLM call(s), "
+                    f"{st['seconds']:.1f}s, tokens in/out "
+                    f"{st['prompt_tokens']}/{st['completion_tokens']}"
+                )
+
+    def _process_chunk_impl(self, chunk: Dict, context_str: str) -> Tuple[bool, str]:
         chunk_id = chunk["chunk_id"]
         content = chunk["content"]
         tokens = chunk.get("estimated_tokens", 0)
@@ -717,9 +825,11 @@ class EnrichmentManager:
         return True, meta.get("summary", "")
 
     def enrich_single_file(self, file_id: str) -> None:
+        """Raises LLMUnavailable (file left pending) if the server is down or stops answering."""
         chunks = self.db.get_chunks_for_file_ordered(file_id)
         if not chunks:
             return
+        self.llm.check_health()  # fail fast, before touching any chunk
 
         chunk_map = {c["chunk_id"]: c["content"] for c in chunks}
         history: Deque[str] = deque(maxlen=3)
@@ -757,6 +867,7 @@ class EnrichmentManager:
             if not files:
                 break
             done.update(files)
+            server_down = False
             with ThreadPoolExecutor(MAX_WORKERS) as ex:
                 futures = {
                     ex.submit(self.enrich_single_file, fid): fid for fid in files
@@ -764,8 +875,13 @@ class EnrichmentManager:
                 for future in as_completed(futures):
                     try:
                         future.result()
+                    except LLMUnavailable as e:
+                        logger.error(f"{e}. Stopping; unfinished files stay pending.")
+                        server_down = True
                     except Exception as e:
                         logger.error(f"Thread crash: {e}")
+            if server_down:
+                return
 
 
 if __name__ == "__main__":
