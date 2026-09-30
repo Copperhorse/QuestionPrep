@@ -44,6 +44,7 @@ uv sync                                   # installs every workspace package + d
 
 # Point the app at your model (see docs/configuration.md for everything else)
 export LLAMA_MODEL=~/models/your-model.gguf
+# ...or put settings in a git-ignored .env (cp .env.example .env); see docs/configuration.md
 
 uv run uvicorn apps.orchestrator.main:app --reload
 # open http://localhost:8000, sign up, upload a PDF, press Generate, start an interview

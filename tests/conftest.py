@@ -14,6 +14,7 @@ import zlib
 
 _TEST_DATA_DIR = tempfile.mkdtemp(prefix="qp-test-data-")
 atexit.register(shutil.rmtree, _TEST_DATA_DIR, ignore_errors=True)
+os.environ["QP_NO_DOTENV"] = "1"  # never load a developer's real .env (it may hold an API key) in tests
 os.environ["QP_DATA_DIR"] = _TEST_DATA_DIR
 os.environ["QP_JWT_SECRET"] = "test-secret-not-for-production"
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")

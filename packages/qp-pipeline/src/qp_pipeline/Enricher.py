@@ -24,6 +24,10 @@ from rich.console import Console
 from rich.logging import RichHandler
 from sentence_transformers import util
 
+from qp_core.env import load_dotenv
+
+load_dotenv()  # settings (LLAMA_*, QP_VERIFY_JUDGE, LIQUID_API_KEY, ...) may live in a git-ignored .env
+
 # ---------------- ROBUST PROJECT ROOT DETECTION ----------------
 _env_root = os.environ.get("RAG_PROJECT_ROOT")
 if _env_root:

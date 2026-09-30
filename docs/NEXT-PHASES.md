@@ -127,7 +127,7 @@ Order: **3.1 → 3.2**. 3.2 needs 2.1 and 2.5 done. 3.3–3.6 independent (3.6 c
 **Why** `current_file.parents[4]` plus `sys.path.append` in `Embedder`, `Enricher`, `game_loop`, `ingester`, and `PROJECT_ROOT = BASE_DIR.parents[1]` in `main.py` **[V]**. Hardcoded `/home/copper/...` defaults in `main.py` and `enrichment.sh` **[V]**. `Enricher.py` used to swallow its own import error, so imports are fragile.
 **Do**
 - `qp_core/config.py` (pydantic-settings or a frozen dataclass): data dir, DB path, Chroma dir, llama settings, JWT settings, limits. One source, env / `.env` driven.
-- Delete every `parents[n]` and `sys.path` hack; make the packages importable via the workspace `pyproject`. Remove machine paths from code; model path comes from config and fails with a clear message if unset. Add `.env.example`. Make sure `data/` (contains `.jwt_secret` and the DB) is git-ignored.
+- Delete every `parents[n]` and `sys.path` hack; make the packages importable via the workspace `pyproject`. Remove machine paths from code; model path comes from config and fails with a clear message if unset. `.env.example` and a minimal stdlib `.env` loader (`qp_core/env.py`) already exist; fold them into the config object. Make sure `data/` (contains `.jwt_secret` and the DB) is git-ignored.
 **Done when** a fresh clone with only a `.env` runs `uvicorn …` and `uv run -m qp_pipeline.Enricher`; `grep -rn "parents\[\|/home/copper\|sys.path"` finds nothing outside `.env.example` and docs.
 
 ### 3.2 Split `game_loop.py` (1,436 lines) — effort M–L

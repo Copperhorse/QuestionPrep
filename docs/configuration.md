@@ -1,7 +1,11 @@
 # Configuration
 
-Everything is configured through environment variables; all are optional. There is no `.env`
-loader yet (planned in Phase 3.1), so export them in your shell or service unit.
+Everything is configured through environment variables; all are optional. A git-ignored `.env` file at the repository
+root is loaded at start-up by `qp_core.env.load_dotenv` (the app, the Enricher and the eval scripts call it): copy
+[`.env.example`](../.env.example) to `.env` and fill it in. Rules: one `KEY=VALUE` per line, `#` comments, optional
+`export ` and quotes; a variable already set in the real environment always wins; `QP_ENV_FILE` points at another file and
+`QP_NO_DOTENV=1` turns loading off (the test suite sets it so a real key never reaches a test). `.env` can hold secrets, so it
+is ignored by git; keep its permissions at `600`. A central config object is still planned (Phase 3.1).
 
 ## Paths and process
 

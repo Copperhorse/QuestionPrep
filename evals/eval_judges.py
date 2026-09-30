@@ -94,7 +94,10 @@ def score_nli(premises, claims):
 
 
 def _d1_judge():
+    from qp_core.env import load_dotenv
     from qp_pipeline import verify
+
+    load_dotenv()  # LIQUID_API_KEY may be in the repository's .env
 
     key = os.environ.get("LIQUID_API_KEY")
     if not key:

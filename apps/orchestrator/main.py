@@ -71,6 +71,11 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
+# Settings may live in a git-ignored .env at the repository root (see .env.example); real environment variables win.
+from qp_core.env import load_dotenv  # noqa: E402
+
+load_dotenv()
+
 # ---------------- LOGGING SETUP ----------------
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("orchestrator")

@@ -22,3 +22,6 @@ evals/results/
 
 # tools/tcn-dev-server keeps a local copy of the ONNX runtime files
 tools/tcn-dev-server/static/
+
+# Local secrets and settings (copy .env.example to .env)
+.env
