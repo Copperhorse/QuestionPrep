@@ -8,7 +8,7 @@ uv run uvicorn apps.orchestrator.main:app --reload
 ```
 
 You also need `llama serve` (llama.cpp) and a GGUF model for question generation, `ffmpeg` for
-audio, and the Qwen3-ASR weights in a `Qwen3-ASR-0.6B/` folder if you use voice input. Set
+audio, and the Qwen3-ASR weights if you use voice input (a `Qwen3-ASR-0.6B/` folder in the repository root, or let the first use download `Qwen/Qwen3-ASR-0.6B`; see `QP_ASR_MODEL`). Set
 `LLAMA_MODEL` first ([configuration.md](configuration.md)).
 
 ## Testing

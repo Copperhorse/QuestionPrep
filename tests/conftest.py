@@ -190,6 +190,8 @@ def app_env(main_mod, tmp_path, monkeypatch, fake_models):
     data_dir.mkdir()
     monkeypatch.setattr(main, "DATA_DIR", data_dir)  # upload temp files land here
     monkeypatch.setattr(main, "VectorIndexer", FakeIndexer)
+    # Never ask a real llama server on :8080 (a developer's running app would make /api/status report True).
+    monkeypatch.setattr(main, "_llama_is_healthy", lambda: False)
     FakeIndexer.deleted = []
     FakeIndexer.fail_for = set()
     FakeIndexer.construct_error = None

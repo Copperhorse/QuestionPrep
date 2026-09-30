@@ -15,6 +15,8 @@ import soundfile as sf  # FIX1: module-level — ImportError surfaces at startup
 import torch
 from qwen_asr import Qwen3ASRModel
 
+from qp_voice.asr_model import load_error_message, resolve_asr_model
+
 # ─── Disfluency config ────────────────────────────────────────────────────────
 
 DISFLUENCY_MARKERS = {
@@ -264,9 +266,13 @@ def decode_opus_file(file_path: str, sample_rate: int = 16000) -> np.ndarray:
 
 class SpeechToText:
     def __init__(self):
-        self.model = Qwen3ASRModel.from_pretrained(
-            "Qwen3-ASR-0.6B", dtype=torch.float32, device_map="cpu"
-        )
+        model_id, tried = resolve_asr_model()  # QP_ASR_MODEL, a local folder, or the Hugging Face id
+        try:
+            self.model = Qwen3ASRModel.from_pretrained(
+                model_id, dtype=torch.float32, device_map="cpu"
+            )
+        except OSError as e:
+            raise RuntimeError(load_error_message(model_id, tried, e)) from e
         self.audio_buffer = []
 
     def _transcribe_array(self, audio_np: np.ndarray, sample_rate: int = 16000) -> str:

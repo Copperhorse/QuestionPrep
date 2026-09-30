@@ -48,6 +48,7 @@ is ignored by git; keep its permissions at `600`. A central config object is sti
 |---|---|---|
 | `QP_DEVICE` | auto (`cuda` → `mps` → `cpu`) | Force the torch device, e.g. `cpu`, `cuda:1`. |
 | `QP_PRELOAD` | off | `1` loads bge / NLI / Docling in the background at start-up. |
+| `QP_ASR_MODEL` | unset | Speech-recognition model: a folder, or a Hugging Face id such as `Qwen/Qwen3-ASR-0.6B`. Unset: a `Qwen3-ASR-0.6B/` folder in the working directory or repository root, else `Qwen/Qwen3-ASR-0.6B` from the Hugging Face cache (downloaded on first use). |
 | `QP_INDEX_EMBEDDINGS` | on | `0` skips writing embeddings to Chroma after enrichment. |
 | `SCORING_NEUTRAL_FLOOR` | `0.35` | Minimum multiplier applied to a neutral-NLI answer's score. |
 
