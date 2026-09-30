@@ -192,12 +192,35 @@ README (setup, GPU, env-var table), architecture doc (ingest → chunk → evalu
 On a fixed corpus of 3–5 PDFs, compare LFM2.5-1.2B, Sharp-MiniCPM5-2B, Gemma-4-E2B at reasoning budgets 0 / 1024 / 4096. Metrics: accepted-question rate, rejection-reason mix, latency, VRAM, and human rating of 30 sampled questions. Output `evals/report.md`, pick the default, adapt the Enricher prompts (drop the LFM-specific "5 words per reasoning step" line if the winner doesn't need it **[I]**). Reuse your existing benchmarking harness where it fits.
 
 ### 4.5 Scoring calibration (optional) — effort M
+> **Status (2026-09-30): first pass done** — see `evals/scoring_report.md`. The length guard and cut-off detection were recalibrated for the 16–19-word references the default prompts generate (correct answers flagged 31/42 → 0/42; 34-case suite 28 → 33 in band). Not done: real (human) labelled answers, a key-fact check for partial answers, terminology.
 Difficulty adaptation uses hand-set constants: EMA `alpha = 0.3`, Hard above 0.75, Easy below 0.35 **[V]**. Collect ~100 human-labelled answers and check the labels, verdicts and difficulty transitions against them.
 
 ### 4.6 Deployment option (optional) — effort S–M
 `compose.yaml` or systemd units for the API and `llama serve`, with GPU passthrough notes.
 
 ---
+
+## Impact on quality (assessment, 2026-09-30)
+
+Most of Phases 3–4 is engineering hygiene, security and operations. That matters for shipping and for not losing data, but it
+does not change the questions, answers or scores a user sees. By likely effect on output quality **[I]**:
+
+| Task | Effect on question / answer / score quality |
+|---|---|
+| 3.1 config, 3.2 split `game_loop.py`, 3.3 frontend, 3.5 auth, 4.1 deps, 4.2 docs, 4.3 observability, 4.6 deployment | None (reliability, maintainability, security) |
+| 3.4 stress-detector fixes | The stress signal only |
+| 3.6 verifier follow-ups | Small, except that D1 (below) changes what is worth doing |
+| 4.4 model/prompt evaluation (human rating of 30 questions, more PDFs) | Measurement: the only way to learn whether the questions help interview practice, which nothing has measured |
+| 4.5 scoring calibration | Done first pass; it was the most valuable item (the scorer and the question generator had drifted apart) |
+
+**Open decision (D5): D1.** Liquid AI's decision model `d1:free` (`evals/eval_judges.py`, `evals/report.md`) is the only judge
+that helped: with the deterministic checks first it accepts 0 of 15 real bad and 0 of 99 synthetic bad pairs (they accept
+5 and 4), removes all 3 wrong or weak pairs among 29 held-out ones without touching the other 26, and handles the paraphrase,
+terminology and one-word-error cases that `verify.py` cannot. It is an external API, so document text would leave the machine
+(the app is otherwise fully local), it needs a key and its free tier has undocumented limits. Options: keep it as an
+evaluation result only (default); integrate it as an optional, off-by-default judge on pairs that already passed `verify.py`
+(about 2 s per pair, key from the environment); or make it the default. Until D5 is decided, 3.6's NLI step has low expected
+value.
 
 ## Decisions for you
 
@@ -207,6 +230,7 @@ Difficulty adaptation uses hand-set constants: EMA `alpha = 0.3`, Hard above 0.7
 | D2 | Token in `localStorage` + SSE ticket, or HttpOnly cookie? | `localStorage` + ticket now; revisit in 3.5 if exposed beyond localhost |
 | D3 | Stress tier 0.65: remove it, or make it a distinct level? | Remove |
 | D4 | **Chroma has no reader on the web path.** Every Generate embeds all Q/A pairs, but the only code that queries Chroma is the terminal debug panel (`game_loop.py`, `chroma.query`) **[V: grep of all uploaded files; `VectorIndexer.search` has no caller]**. Keep indexing for planned features (semantic search, retrieval-grounded feedback), or make it optional/off? | Keep indexing, behind `QP_INDEX_EMBEDDINGS` (default on). 2.3 becomes low priority if you choose "off" |
+| D5 | Use Liquid AI's D1 decision model as a judge of generated pairs? It helps (see "Impact on quality") but sends document text to an external API. | Keep as an evaluation result only |
 
 ## Out of scope / not planned
 Larger (8B) generator or judge experiments (declined 2026-09-30); MiniCheck and a judge-by-generator table (considered, not run); `MarkdownChunker` internals (not reviewed); Docling tuning; sharing generated questions between users; the browser TCN model's training pipeline.

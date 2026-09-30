@@ -32,7 +32,7 @@ OUT = HERE / "results" / "judges"
 os.environ.setdefault("TQDM_DISABLE", "1")
 
 HHEM_REVISION = "8e4a2e6e96c708cc76c2344f7e4757df2515292c"  # vectara/hallucination_evaluation_model, reviewed
-MODELS = ["hhem", "minicheck-roberta-large", "minicheck-deberta-v3-large", "minicheck-flan-t5-large", "qa-squad2", "nli-xsmall"]
+MODELS = ["hhem", "minicheck-roberta-large", "minicheck-deberta-v3-large", "minicheck-flan-t5-large", "qa-squad2", "nli-xsmall", "d1"]
 MAX_FALSE_REJECT = 0.03
 
 
@@ -93,6 +93,47 @@ def score_nli(premises, claims):
     return scores
 
 
+D1_URL = "https://api.liquid.ai/decisions/v1/systemone"
+D1_MIN_THRESHOLD = 0.867  # min(supported, answers_question) cut-off that keeps 97% of the good gold pairs; set on the gold set
+D1_QUESTIONS = {  # phrasings fixed before the first run; not tuned on the gold set
+    "supported": "Is every claim made in the ANSWER stated in or directly implied by the SOURCE?",
+    "answers_question": "Does the ANSWER directly give the specific thing the QUESTION asks for?",
+}
+
+
+def d1_call(client, key, source, question, answer, retries=6):
+    """One D1 call (Liquid AI decision model, yes/no questions, no generated tokens) -> {name: P(yes)}."""
+    import time
+
+    state = f"SOURCE:\n{source}\n\nQUESTION:\n{question}\n\nANSWER:\n{answer}"
+    body = {"model": "d1:free", "state": state,
+            "questions": {k: {"type": "noul", "instructions": v} for k, v in D1_QUESTIONS.items()}}
+    for attempt in range(retries):
+        r = client.post(D1_URL, json=body, headers={"Authorization": f"Bearer {key}"})
+        if r.status_code == 200:
+            ans = r.json()["answers"]
+            return {k: float(ans[k]["noul"]) for k in D1_QUESTIONS}
+        if r.status_code in (429, 500, 502, 503, 504):
+            time.sleep(2 ** attempt)
+            continue
+        raise RuntimeError(f"D1 returned {r.status_code}: {r.text[:200]}")
+    raise RuntimeError("D1: too many retries")
+
+
+def score_d1(sources, questions, answers, workers=4):
+    """Both D1 questions for every (source, question, answer); the key comes from LIQUID_API_KEY only."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import httpx
+
+    key = os.environ.get("LIQUID_API_KEY")
+    if not key:
+        sys.exit("set LIQUID_API_KEY (never put it in a file in the repo)")
+    with httpx.Client(timeout=60) as client, ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(lambda t: d1_call(client, key, *t), zip(sources, questions, answers)))
+    return {k: [r[k] for r in results] for k in D1_QUESTIONS}
+
+
 def score_qa_span(premises, questions, answers):
     """Does the answer contain what an extractive QA model picks as the answer to the question?
 
@@ -123,6 +164,16 @@ def cmd_score(args):
     premises, claims = _texts(pairs, chunks, args.hypothesis, args.premise)
     OUT.mkdir(parents=True, exist_ok=True)
     started = time.time()
+    if args.model == "d1":
+        both = score_d1(premises, [p["question"] for p in pairs], [p["answer"] for p in pairs])
+        both["min"] = [min(a, b) for a, b in zip(both["supported"], both["answers_question"])]
+        secs = time.time() - started
+        for name, scores in (("d1-supported", both["supported"]), ("d1-answers", both["answers_question"]), ("d1-min", both["min"])):
+            path = OUT / f"{name}__answer__{args.premise}.json"
+            path.write_text(json.dumps({"model": name, "hypothesis": "answer", "premise": args.premise, "seconds": round(secs, 1),
+                                        "pairs": len(pairs), "scores": {p["id"]: s for p, s in zip(pairs, scores)}}, indent=1))
+        print(f"d1 ({args.premise}): {len(pairs)} pairs x 2 questions in {secs:.0f}s ({secs / len(pairs):.2f}s each) -> d1-supported / d1-answers / d1-min")
+        return
     if args.model == "qa-squad2":
         scores = score_qa_span(premises, [p["question"] for p in pairs], [p["answer"] for p in pairs])
     elif args.model == "nli-xsmall":
@@ -191,6 +242,47 @@ def cmd_report(_args):
         print(f"  good kept by classifier + deterministic: {sum(s[p['id']] >= thr and det_ok[p['id']] for p in good)}/{len(good)}\n")
 
 
+def cmd_d1_check(_args):
+    """Out-of-sample checks for D1 with the threshold fixed on the gold set: the accepted pairs of the `s5` generation
+    runs (three of them read as wrong or weak before D1 was run) and the 34 game-loop cases."""
+    import sqlite3
+    import statistics as st
+    from concurrent.futures import ThreadPoolExecutor
+
+    import httpx
+    from scoring_cases import REFERENCES, TEST_CASES
+
+    key = os.environ.get("LIQUID_API_KEY") or sys.exit("set LIQUID_API_KEY")
+    base = sqlite3.connect(str(OUT.parent / "enrichment" / "base.db"))
+    chunk = {i: c for i, c in base.execute("SELECT chunk_index, content FROM chunks")}
+    weak = {"What modification is made to the self-attention sub-layer in the decoder to prevent positions from attending to subsequent positions?",
+            "What are the positional encodings used in this model?", "What are the positional encodings composed of?"}
+    items = []
+    for model in ("lfm2.5-2.6b", "sharp-minicpm5"):
+        con = sqlite3.connect(str(OUT.parent / "enrichment" / f"s5__{model}__fewshot__b0.db"))
+        for ci, q, a in con.execute("SELECT c.chunk_index, q.question_text, q.answer_text FROM chunk_questions q JOIN chunks c ON c.chunk_id = q.chunk_id"):
+            items.append((model, chunk[ci], q, a, model == "lfm2.5-2.6b" and q in weak))
+    cases = [(c, REFERENCES[c["domain"]], f"Explain {c['domain']}.") for c in TEST_CASES]
+    with httpx.Client(timeout=60) as client, ThreadPoolExecutor(4) as pool:
+        res = list(pool.map(lambda t: d1_call(client, key, t[1], t[2], t[3]), items))
+        res2 = list(pool.map(lambda t: d1_call(client, key, t[1], t[2], t[0]["user_answer"]), cases))
+    mins = [min(r.values()) for r in res]
+    print(f"s5 generation runs: {len(items)} accepted pairs, threshold {D1_MIN_THRESHOLD}")
+    for (m, _, q, a, w), r, mn in sorted(zip(items, res, mins), key=lambda x: x[2]):
+        if mn < D1_MIN_THRESHOLD or w:
+            print(f"  {'wrong/weak' if w else 'fine':10} min {mn:.3f} (supported {r['supported']:.3f}, answers {r['answers_question']:.3f}) {m[:4]}: {q[:55]} -> {a[:40]}")
+    fine = [mn for it, mn in zip(items, mins) if not it[4]]
+    print(f"  fine pairs kept {sum(m >= D1_MIN_THRESHOLD for m in fine)}/{len(fine)}; "
+          f"wrong/weak removed {sum(mn < D1_MIN_THRESHOLD for it, mn in zip(items, mins) if it[4])}/{sum(it[4] for it in items)}")
+    print("\n34 game-loop cases (reference paragraph as the source), by kind:")
+    by = {}
+    for (c, _, _), r in zip(cases, res2):
+        by.setdefault(c["kind"], []).append(r)
+    for k, v in sorted(by.items()):
+        print(f"  {k:15} n={len(v)}  supported {st.mean(x['supported'] for x in v):.2f}  answers {st.mean(x['answers_question'] for x in v):.2f}"
+              f"  accepted {sum(min(x.values()) >= D1_MIN_THRESHOLD for x in v)}/{len(v)}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -200,8 +292,9 @@ def main():
     sc.add_argument("--premise", choices=["quote", "chunk"], default="chunk",
                     help="text the answer must be supported by: the snapped quote or the whole chunk")
     sub.add_parser("report")
+    sub.add_parser("d1-check", help="D1 on the s5 generation pairs and the game-loop cases (needs LIQUID_API_KEY)")
     args = ap.parse_args()
-    (cmd_score if args.cmd == "score" else cmd_report)(args)
+    {"score": cmd_score, "report": cmd_report, "d1-check": cmd_d1_check}[args.cmd](args)
 
 
 if __name__ == "__main__":

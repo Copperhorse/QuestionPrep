@@ -178,7 +178,7 @@ in these same pairs, the synthetic negatives are the very failures the rules tar
 and the labels are one person's. The five real bad pairs still accepted are grounded answers that do not answer the
 question, circular reasoning, and one wrong source (a decoder answer that quotes the encoder).
 
-**Judges for what is left.** None earned its place, so the pipeline runs the deterministic checks alone.
+**Judges for what is left.** Every judge run locally, LLM or encoder, failed to earn its place, so the pipeline runs the deterministic checks alone; the one exception found afterwards is Liquid AI's D1 decision model, below (an external API, not integrated).
 
 | Judge | Good accepted | Real bad accepted | Synthetic bad accepted | Cost | Note |
 |---|---|---|---|---|---|
@@ -187,6 +187,7 @@ question, circular reasoning, and one wrong source (a decoder answer that quotes
 | Sharp-MiniCPM5, verdict `supported` | 16/30 | 6/15 | 2/20 | same call | rejects about half of the good pairs |
 | HHEM-2.1-Open, premise = chunk (threshold set for ≤3% false-reject) | 241/248 | 13/15 | 24/99 | 0.30 s/pair, CPU | AUROC 0.72 vs real bad, 0.90 vs synthetic bad |
 | HHEM-2.1-Open, premise = quote only | 241/248 | 15/15 | 85/99 | 0.11 s/pair | premise too narrow: worse (AUROC 0.58 / 0.79) |
+| **D1** (Liquid AI `d1:free`), `min(supported, answers_question)`, premise = chunk (threshold 0.867) | 241/248 | 4/15 (**0/15** with the deterministic layers) | 1/99 (**0/99** with the layers) | 1.9 s/pair wall, 4 parallel calls | an external API; AUROC 0.95 vs real bad, 0.999 vs synthetic bad |
 | Extractive QA (`deepset/roberta-base-squad2`) | 241/248 | 15/15 | 99/99 | 1.5 s/pair | the 3%-false-reject threshold falls to 0: no effect |
 
 Of the 5 real bad pairs the new checks accept, Sharp's `answers_question` caught none and `supported` caught 3, but
@@ -195,6 +196,29 @@ synthetic false-accepts from 4 to 1 and leaves the real ones at 5, at the price 
 (236/248 kept instead of 242). Support classifiers cannot see "grounded but does not answer the question" by design.
 The Sharp rows come from a 65-pair sample and cost 24 s per call, so a judge on every pair would add minutes per file.
 The judge scoring code stays in `eval_verifier.py --judge` for trying other models.
+
+**D1, the decision model from Liquid AI** (`evals/eval_judges.py score --model d1`, `d1-check`; `d1:free` at
+`POST https://api.liquid.ai/decisions/v1/systemone`; it returns a calibrated yes/no probability with zero generated
+tokens, and the docs list "LLM-as-judge replacement" as an intended use). Per pair it is asked two yes/no questions with
+the whole chunk as the source, phrased once and not tuned: *"Is every claim made in the ANSWER stated in or directly implied
+by the SOURCE?"* and *"Does the ANSWER directly give the specific thing the QUESTION asks for?"*; a pair passes when the
+lower probability is at least 0.867 (the value that keeps 97% of the good gold pairs). Results:
+- **Gold set:** AUROC 0.95 against the real bad pairs and 0.999 against the synthetic ones. With the deterministic layers
+  first, 0 of 15 real bad pairs (they accepted 5) and 0 of 99 synthetic bad pairs (they accepted 4) get through. It accepts
+  none of the 30 "not an answer" or 24 "restates the question" pairs on its own, the two kinds nothing else caught. The price
+  is 7 more good pairs rejected (235 kept of 248, against 242).
+- **Out of sample** (`d1-check`, threshold fixed beforehand): of the 29 accepted pairs from the `s5` generation runs it
+  removes all 3 that I had read as wrong or weak (the conflated "modification", "what are the positional encodings" answered
+  with their dimension, "composed of learned and fixed choices") and keeps all 26 fine ones.
+- **The 34 game-loop cases:** accepts 5/5 paraphrases, the "different terminology" case (rejected by the old checks and by
+  `verify.py`), the verbatim copy; rejects all contradictions, unrelated and hallucinated answers and the one-word
+  "added to instead of multiplied by" error (`supported` 0.02); rejects the 5 "detailed" answers (true extra facts, right
+  for a reference answer) and the 5 vague ones; accepts 3 of the 5 cut-off answers (they are true statements, cut-off
+  is the scorer's job).
+Caveats: the threshold was chosen on the gold set; the two question phrasings were fixed before the first run and never
+changed; 15 real bad pairs and 29 held-out pairs are small samples, and every label is mine. D1 is a network call: the
+chunk, question and answer would leave the machine (the app is otherwise fully local), it needs an API key, `d1:free`
+has undocumented rate limits, and a first call took about 9 s. So it is recorded as a result, not wired in.
 
 **Published benchmarks for the classifier candidates** (different benchmarks, not directly comparable; none tests
 short extractive answers against one quote):
@@ -286,7 +310,7 @@ Bloom-level control, the reasoning budget and every judge gave no gain and were 
 ## Recommendation
 
 - **`fewshot` is the default** (`QP_PROMPT_SET`); `baseline` stays available and is pinned by a golden test.
-- **The new verifier is on** for prose chunks; there is no LLM judge (no judge helped, see above).
+- **The new verifier is on** for prose chunks; there is no judge in the pipeline. The only one that helped is D1 (an external API, see above); integrating it is an open decision.
 - Use **Sharp-MiniCPM5** when quality matters and **LFM2.5** for quick iteration; LFM still writes conflated answers.
 - **Not tried, and the most likely next lever:** a larger generator. `~/models` also holds `LFM2.5-8B-A1B` and
   `deepanalyze-8b` (both about 5 GB, within the 8B limit) and the Spark-X2.5-4B models; the conflation errors look
