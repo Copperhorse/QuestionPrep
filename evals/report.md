@@ -178,7 +178,7 @@ in these same pairs, the synthetic negatives are the very failures the rules tar
 and the labels are one person's. The five real bad pairs still accepted are grounded answers that do not answer the
 question, circular reasoning, and one wrong source (a decoder answer that quotes the encoder).
 
-**Judges for what is left.** Every judge run locally, LLM or encoder, failed to earn its place, so the pipeline runs the deterministic checks alone; the one exception found afterwards is Liquid AI's D1 decision model, below (an external API, not integrated).
+**Judges for what is left.** Every judge run locally, LLM or encoder, failed to earn its place, so the pipeline runs the deterministic checks alone; the one exception found afterwards is Liquid AI's D1 decision model, below (an external API; it is now an optional judge, off by default).
 
 | Judge | Good accepted | Real bad accepted | Synthetic bad accepted | Cost | Note |
 |---|---|---|---|---|---|
@@ -218,7 +218,7 @@ lower probability is at least 0.867 (the value that keeps 97% of the good gold p
 Caveats: the threshold was chosen on the gold set; the two question phrasings were fixed before the first run and never
 changed; 15 real bad pairs and 29 held-out pairs are small samples, and every label is mine. D1 is a network call: the
 chunk, question and answer would leave the machine (the app is otherwise fully local), it needs an API key, `d1:free`
-has undocumented rate limits, and a first call took about 9 s. So it is recorded as a result, not wired in.
+has undocumented rate limits, and a first call took about 9 s. So it ships as an optional judge, off by default (`QP_VERIFY_JUDGE=d1`, `verify.D1Judge`), not as part of the standard pipeline.
 
 **Published benchmarks for the classifier candidates** (different benchmarks, not directly comparable; none tests
 short extractive answers against one quote):
@@ -310,7 +310,7 @@ Bloom-level control, the reasoning budget and every judge gave no gain and were 
 ## Recommendation
 
 - **`fewshot` is the default** (`QP_PROMPT_SET`); `baseline` stays available and is pinned by a golden test.
-- **The new verifier is on** for prose chunks; there is no judge in the pipeline. The only one that helped is D1 (an external API, see above); integrating it is an open decision.
+- **The new verifier is on** for prose chunks; there is no judge in the pipeline. The only one that helped is D1 (an external API, see above); it is available as an optional judge and is off by default.
 - Use **Sharp-MiniCPM5** when quality matters and **LFM2.5** for quick iteration; LFM still writes conflated answers.
 - **Not tried, and the most likely next lever:** a larger generator. `~/models` also holds `LFM2.5-8B-A1B` and
   `deepanalyze-8b` (both about 5 GB, within the 8B limit) and the Spark-X2.5-4B models; the conflation errors look

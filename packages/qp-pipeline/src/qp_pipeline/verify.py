@@ -19,17 +19,27 @@ The checks run cheapest first and every rejection carries a reason that ends up 
 These are cheap checks of provenance and support. They cannot tell whether a grounded answer
 really answers the question ("what is the purpose of X?" answered with a description of X, or a
 circular "because it is defined that way"); on the gold set that is about 1 accepted pair in 50.
-Judges were tried for it and did not help: LFM2.5 accepted every pair; Sharp-MiniCPM5 rejected 43%
+Judges were tried for it. Local ones did not help: LFM2.5 accepted every pair; Sharp-MiniCPM5 rejected 43%
 of good pairs for "not supported" and its "answers the question" verdict caught none of the pairs the
-checks above let through; HHEM-2.1-Open and an extractive QA model added almost nothing (see
-evals/report.md). Thresholds were tuned on evals/corpus/gold_qa.json with evals/eval_verifier.py.
+checks above let through; HHEM-2.1-Open and an extractive QA model added almost nothing. The one that did is
+Liquid AI's D1 decision model (`D1Judge`, optional and OFF by default): run after these checks it accepted none
+of the real or synthetic bad pairs on the gold set. It is an external API, so enabling it sends chunk, question
+and answer text to api.liquid.ai. See evals/report.md. Thresholds were tuned on evals/corpus/gold_qa.json with
+evals/eval_verifier.py.
 """
 
+import logging
+import os
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+import httpx
 from rapidfuzz import fuzz
+
+logger = logging.getLogger("verify")
 
 _NUMBER_WORDS = {
     "first": 1, "two": 2, "second": 2, "three": 3, "third": 3, "four": 4, "fourth": 4,
@@ -271,3 +281,106 @@ def default_verifier(cfg: VerifyConfig = VerifyConfig()):
     """(pair, chunk_text) -> (ok, reason), the shape evals/eval_verifier.py scores."""
     verifier = PairVerifier(cfg)
     return lambda pair, chunk: verifier.validate(pair["question"], pair["answer"], chunk, pair["quote"])
+
+
+# ------------------------------------------------------------------ optional judge: Liquid AI D1
+#
+# D1 is a decision model: it answers yes/no questions about a piece of text with a calibrated probability and
+# generates no tokens. Used here as a second opinion on pairs that already passed the checks above; it catches
+# what they cannot (an answer that is grounded but does not answer the question, a one-word meaning change, a
+# conflation of two facts) and accepts correct paraphrases. Off unless QP_VERIFY_JUDGE=d1 and LIQUID_API_KEY is set.
+
+D1_URL = "https://api.liquid.ai/decisions/v1/systemone"
+D1_QUESTIONS = {  # phrasings fixed before the first evaluation run and never tuned on the gold set
+    "supported": "Is every claim made in the ANSWER stated in or directly implied by the SOURCE?",
+    "answers_question": "Does the ANSWER directly give the specific thing the QUESTION asks for?",
+}
+D1_DEFAULT_THRESHOLD = 0.867  # min(both probabilities) cut-off that kept 97% of the good gold pairs (evals/report.md)
+_D1_REASONS = {
+    "supported": "answer not supported by the source",
+    "answers_question": "answer does not give what the question asks",
+}
+
+
+class JudgeUnavailable(RuntimeError):
+    """The judge cannot give a verdict right now (bad key, network failure, repeated rate limiting). Says nothing
+    about the pair, so callers must not record a rejection for it; Enricher turns it into LLMUnavailable."""
+
+
+class D1Judge:
+    """Yes/no judge backed by Liquid AI's `d1:free` model. `check` returns (ok, reason) like the other checkers."""
+
+    name = "d1"
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        url: str = D1_URL,
+        threshold: float = D1_DEFAULT_THRESHOLD,
+        workers: int = 4,
+        timeout: float = 60.0,
+        retries: int = 5,
+        transport: Optional[httpx.BaseTransport] = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        if not api_key:
+            raise ValueError("D1Judge needs an API key")
+        self.url, self.threshold, self.workers, self.retries, self._sleep = url, threshold, workers, retries, sleep
+        self._headers = {"Authorization": f"Bearer {api_key}"}  # never logged
+        self._client = httpx.Client(timeout=timeout, transport=transport)
+
+    def probabilities(self, question: str, answer: str, source: str) -> Optional[Dict[str, float]]:
+        """P(yes) for each D1 question, or None when the request itself is unusable (for example too large)."""
+        body = {
+            "model": "d1:free",
+            "state": f"SOURCE:\n{source}\n\nQUESTION:\n{question}\n\nANSWER:\n{answer}",
+            "questions": {k: {"type": "noul", "instructions": v} for k, v in D1_QUESTIONS.items()},
+        }
+        last = "no attempt made"
+        for attempt in range(self.retries):
+            try:
+                r = self._client.post(self.url, json=body, headers=self._headers)
+            except httpx.TransportError as e:
+                last = f"network error: {type(e).__name__}"
+            else:
+                if r.status_code == 200:
+                    answers = r.json()["answers"]
+                    return {k: float(answers[k]["noul"]) for k in D1_QUESTIONS}
+                if r.status_code in (401, 403):
+                    raise JudgeUnavailable(f"D1 rejected the API key (HTTP {r.status_code}); check LIQUID_API_KEY")
+                if r.status_code not in (408, 409, 425, 429) and r.status_code < 500:
+                    logger.warning(f"D1 could not judge one pair (HTTP {r.status_code}); keeping the deterministic verdict")
+                    return None
+                last = f"HTTP {r.status_code}"
+            self._sleep(min(2 ** attempt, 30))
+        raise JudgeUnavailable(f"D1 is not responding after {self.retries} attempts ({last})")
+
+    def check(self, question: str, answer: str, source: str) -> Tuple[bool, str]:
+        probs = self.probabilities(question, answer, source)
+        if probs is None:
+            return True, ""
+        worst = min(probs, key=probs.get)
+        if probs[worst] >= self.threshold:
+            return True, ""
+        return False, f"D1 judge: {_D1_REASONS[worst]} (p={probs[worst]:.2f})"
+
+    def check_many(self, items: Sequence[Tuple[str, str, str]]) -> List[Tuple[bool, str]]:
+        """`check` for several (question, answer, source) triples, a few requests at a time, in order."""
+        with ThreadPoolExecutor(self.workers) as pool:
+            return list(pool.map(lambda t: self.check(*t), items))
+
+
+def judge_from_env(env: Optional[Mapping[str, str]] = None) -> Optional[D1Judge]:
+    """The optional judge chosen by QP_VERIFY_JUDGE (unset, "off" or "none": no judge). Only "d1" exists; it needs
+    LIQUID_API_KEY and reads QP_D1_THRESHOLD (default D1_DEFAULT_THRESHOLD). Raises ValueError for a bad setting."""
+    env = os.environ if env is None else env
+    name = env.get("QP_VERIFY_JUDGE", "").strip().lower()
+    if name in ("", "off", "none", "0", "false"):
+        return None
+    if name != "d1":
+        raise ValueError(f"unknown QP_VERIFY_JUDGE '{name}'; the only judge is 'd1'")
+    key = env.get("LIQUID_API_KEY", "").strip()
+    if not key:
+        raise ValueError("QP_VERIFY_JUDGE=d1 needs LIQUID_API_KEY in the environment")
+    return D1Judge(key, threshold=float(env.get("QP_D1_THRESHOLD", D1_DEFAULT_THRESHOLD)))

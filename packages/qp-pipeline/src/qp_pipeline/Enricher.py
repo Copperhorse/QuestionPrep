@@ -560,15 +560,26 @@ class EnrichmentManager:
         llm: Optional[LLMClient] = None,
         validator: Optional["AnswerValidator"] = None,
         verifier: Optional[Any] = None,
+        judge: Any = None,
     ):
         """`validator` / `verifier` are anything with `.validate(question, answer, chunk, quote)`.
         The validator checks math chunks; the verifier (verify.PairVerifier) checks prose. Injecting
-        only a validator replaces both, which keeps tests free of models."""
+        only a validator replaces both, which keeps tests free of models.
+
+        `judge` is an optional second opinion on prose pairs that passed the verifier (anything with
+        `.check_many([(question, answer, chunk), ...]) -> [(ok, reason), ...]`). None reads QP_VERIFY_JUDGE
+        (off unless set to "d1"); False forces it off."""
         logger.info("🚀 Starting Optimized Two-Pass Pipeline...")
         self.db = DBManager(db_path or DB_PATH)
         self.llm = llm or LLMClient(LLAMA_API_URL)
         self._validator = validator  # built on first use: prose chunks never need it
         self.verifier = verifier or (validator if validator is not None else verify.PairVerifier())
+        self.judge = verify.judge_from_env() if judge is None else (judge or None)
+        if self.judge is not None:
+            logger.warning(
+                "Judge '%s' is enabled: the text of each chunk, question and answer is sent to an external service.",
+                getattr(self.judge, "name", type(self.judge).__name__),
+            )
 
     @property
     def validator(self) -> "AnswerValidator":
@@ -730,6 +741,28 @@ class EnrichmentManager:
                         "reason": reason,
                     }
                 )
+
+        if all_valid_qa and self.judge is not None and ctype != "math":
+            # Second opinion on the pairs that passed every check. A judge outage is not the pair's fault, so it
+            # aborts the file like an LLM outage (nothing recorded, chunks stay pending).
+            try:
+                verdicts = self.judge.check_many([(c["question"].strip(), c["answer"], content) for c in all_valid_qa])
+            except verify.JudgeUnavailable as e:
+                raise LLMUnavailable(str(e)) from e
+            kept: List[Dict] = []
+            for cand, (ok, reason) in zip(all_valid_qa, verdicts):
+                if ok:
+                    kept.append(cand)
+                else:
+                    rejected_qa.append(
+                        {
+                            "level": cand.get("difficulty", "Medium"),
+                            "question": cand["question"].strip(),
+                            "answer": cand["answer"],
+                            "reason": reason,
+                        }
+                    )
+            all_valid_qa = kept
 
         if all_valid_qa:
             self.db.save_questions(chunk_id, all_valid_qa)

@@ -240,12 +240,13 @@ def run_one(model: str, prompt_set: str, budget: int, chunks, tag: str, validato
             llm = CountingLLM(f"http://127.0.0.1:{PORT}/v1", timeout=float(os.environ.get("LLM_TIMEOUT_S", "240")),
                               prompts=get_prompt_set(prompt_set))
             if verifier == "legacy":  # the pre-verify.py checks for prose as well as math
-                manager = Enricher.EnrichmentManager(db_path=str(scratch), llm=llm, validator=validator)
+                manager = Enricher.EnrichmentManager(db_path=str(scratch), llm=llm, validator=validator, judge=False)
             else:
                 from qp_pipeline import verify
 
+                judge = verify.D1Judge(os.environ["LIQUID_API_KEY"]) if verifier == "new+d1" else False
                 manager = Enricher.EnrichmentManager(db_path=str(scratch), llm=llm, validator=validator,
-                                                     verifier=verify.PairVerifier())
+                                                     verifier=verify.PairVerifier(), judge=judge)
             started = time.time()
             try:
                 manager.enrich_single_file(file_id)
@@ -390,8 +391,9 @@ def main():
     run.add_argument("--budgets", default="1024")
     run.add_argument("--chunks", default="core", help="core | smoke | comma-separated chunk_index values")
     run.add_argument("--tag", default="exp")
-    run.add_argument("--verifier", choices=["legacy", "new"], default="new",
-                     help="how question/answer pairs are checked (legacy = the checks before verify.py)")
+    run.add_argument("--verifier", choices=["legacy", "new", "new+d1"], default="new",
+                     help="how question/answer pairs are checked (legacy = the checks before verify.py; new+d1 also "
+                          "sends every surviving pair to Liquid AI's D1, needs LIQUID_API_KEY)")
     run.add_argument("--cooldown", type=int, default=COOLDOWN_S, help="seconds to let the GPU rest after each run (0 = off)")
     rep = sub.add_parser("report")
     rep.add_argument("--tag", default="")

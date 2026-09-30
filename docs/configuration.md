@@ -34,6 +34,9 @@ loader yet (planned in Phase 3.1), so export them in your shell or service unit.
 | `LLAMA_MODEL_NAME` | `lfm-2.5-1.2b` | Model name sent in requests (llama-server ignores it). |
 | `LLM_TIMEOUT_S` | `120` | Per-request read timeout. Raise it on CPU-only machines. |
 | `QP_PROMPT_SET` | `fewshot` | Enrichment prompt set: `baseline` (the original prompts), `nohint`, `grounded`, `fewshot`, `bloom_fewshot`, `combined`, `combined_fewshot`. Defined in `qp_pipeline/prompts.py`; compared in [evals/report.md](../evals/report.md). |
+| `QP_VERIFY_JUDGE` | unset (off) | Optional second opinion on generated pairs that passed `verify.py`: `d1` uses Liquid AI's decision model. **Sends the text of each chunk, question and answer to `api.liquid.ai`** (the app is otherwise fully local); needs `LIQUID_API_KEY`. About 2 s per pair; a bad key, rate limiting or a network failure aborts the file and leaves it pending for a re-run. See [evals/report.md](../evals/report.md). |
+| `LIQUID_API_KEY` | unset | API key for `QP_VERIFY_JUDGE=d1` (keys start with `liquid_`). Read from the environment only; never put it in a file in the repo. |
+| `QP_D1_THRESHOLD` | `0.867` | A pair passes the D1 judge when the lower of its two yes/no probabilities is at least this. The default keeps 97% of the good pairs of the gold set. |
 
 ## Models and scoring
 

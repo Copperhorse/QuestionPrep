@@ -93,45 +93,23 @@ def score_nli(premises, claims):
     return scores
 
 
-D1_URL = "https://api.liquid.ai/decisions/v1/systemone"
-D1_MIN_THRESHOLD = 0.867  # min(supported, answers_question) cut-off that keeps 97% of the good gold pairs; set on the gold set
-D1_QUESTIONS = {  # phrasings fixed before the first run; not tuned on the gold set
-    "supported": "Is every claim made in the ANSWER stated in or directly implied by the SOURCE?",
-    "answers_question": "Does the ANSWER directly give the specific thing the QUESTION asks for?",
-}
-
-
-def d1_call(client, key, source, question, answer, retries=6):
-    """One D1 call (Liquid AI decision model, yes/no questions, no generated tokens) -> {name: P(yes)}."""
-    import time
-
-    state = f"SOURCE:\n{source}\n\nQUESTION:\n{question}\n\nANSWER:\n{answer}"
-    body = {"model": "d1:free", "state": state,
-            "questions": {k: {"type": "noul", "instructions": v} for k, v in D1_QUESTIONS.items()}}
-    for attempt in range(retries):
-        r = client.post(D1_URL, json=body, headers={"Authorization": f"Bearer {key}"})
-        if r.status_code == 200:
-            ans = r.json()["answers"]
-            return {k: float(ans[k]["noul"]) for k in D1_QUESTIONS}
-        if r.status_code in (429, 500, 502, 503, 504):
-            time.sleep(2 ** attempt)
-            continue
-        raise RuntimeError(f"D1 returned {r.status_code}: {r.text[:200]}")
-    raise RuntimeError("D1: too many retries")
-
-
-def score_d1(sources, questions, answers, workers=4):
-    """Both D1 questions for every (source, question, answer); the key comes from LIQUID_API_KEY only."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    import httpx
+def _d1_judge():
+    from qp_pipeline import verify
 
     key = os.environ.get("LIQUID_API_KEY")
     if not key:
         sys.exit("set LIQUID_API_KEY (never put it in a file in the repo)")
-    with httpx.Client(timeout=60) as client, ThreadPoolExecutor(workers) as pool:
-        results = list(pool.map(lambda t: d1_call(client, key, *t), zip(sources, questions, answers)))
-    return {k: [r[k] for r in results] for k in D1_QUESTIONS}
+    return verify.D1Judge(key)
+
+
+def score_d1(sources, questions, answers, workers=4):
+    """P(yes) of both D1 questions for every (source, question, answer); the key comes from LIQUID_API_KEY only."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    judge = _d1_judge()
+    with ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(lambda t: judge.probabilities(t[1], t[2], t[0]), zip(sources, questions, answers)))
+    return {k: [r[k] for r in results] for k in ("supported", "answers_question")}
 
 
 def score_qa_span(premises, questions, answers):
@@ -249,10 +227,10 @@ def cmd_d1_check(_args):
     import statistics as st
     from concurrent.futures import ThreadPoolExecutor
 
-    import httpx
+    from qp_pipeline.verify import D1_DEFAULT_THRESHOLD as D1_MIN_THRESHOLD
     from scoring_cases import REFERENCES, TEST_CASES
 
-    key = os.environ.get("LIQUID_API_KEY") or sys.exit("set LIQUID_API_KEY")
+    judge = _d1_judge()
     base = sqlite3.connect(str(OUT.parent / "enrichment" / "base.db"))
     chunk = {i: c for i, c in base.execute("SELECT chunk_index, content FROM chunks")}
     weak = {"What modification is made to the self-attention sub-layer in the decoder to prevent positions from attending to subsequent positions?",
@@ -263,9 +241,9 @@ def cmd_d1_check(_args):
         for ci, q, a in con.execute("SELECT c.chunk_index, q.question_text, q.answer_text FROM chunk_questions q JOIN chunks c ON c.chunk_id = q.chunk_id"):
             items.append((model, chunk[ci], q, a, model == "lfm2.5-2.6b" and q in weak))
     cases = [(c, REFERENCES[c["domain"]], f"Explain {c['domain']}.") for c in TEST_CASES]
-    with httpx.Client(timeout=60) as client, ThreadPoolExecutor(4) as pool:
-        res = list(pool.map(lambda t: d1_call(client, key, t[1], t[2], t[3]), items))
-        res2 = list(pool.map(lambda t: d1_call(client, key, t[1], t[2], t[0]["user_answer"]), cases))
+    with ThreadPoolExecutor(4) as pool:
+        res = list(pool.map(lambda t: judge.probabilities(t[2], t[3], t[1]), items))
+        res2 = list(pool.map(lambda t: judge.probabilities(t[2], t[0]["user_answer"], t[1]), cases))
     mins = [min(r.values()) for r in res]
     print(f"s5 generation runs: {len(items)} accepted pairs, threshold {D1_MIN_THRESHOLD}")
     for (m, _, q, a, w), r, mn in sorted(zip(items, res, mins), key=lambda x: x[2]):

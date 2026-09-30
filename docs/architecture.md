@@ -43,10 +43,11 @@ runs `EnrichmentManager.enrich_single_file` (`qp_pipeline/Enricher.py`). Per usa
 | Pass 2 | LLM writes a short reference answer from the quote (skipped by the `combined` prompt sets) |
 | Filters | Pass-2 refusal (`NOT_ENOUGH_INFORMATION`) and deflection patterns |
 | Verifier | prose chunks: `verify.py` checks the answer against the chunk (numbers must occur in it, no mostly-unfamiliar sentence, at most one unfamiliar technical term), then the question (an answer that only repeats it, a "how many" answer with no quantity, a "why"/"purpose" answer with no reason, an answer far from its quote). Math chunks keep the lexical → bge → NLI validator |
+| Judge (optional) | `QP_VERIFY_JUDGE=d1`: pairs that passed the verifier go to Liquid AI's D1 decision model, which answers "is the answer supported by the chunk?" and "does it give what the question asks?" as probabilities; a pair below the threshold is rejected with the reason. Off by default; it sends chunk, question and answer text to an external API |
 
 The verifier checks provenance and support. It cannot tell that a grounded answer does not really answer the
-question (about 1 accepted pair in 50 on the gold set, more in the held-out runs); judges were tried and did not
-help, see [evals/report.md](../evals/report.md).
+question (about 1 accepted pair in 50 on the gold set, more in the held-out runs); local judges were tried and did not
+help; the optional D1 judge does, see [evals/report.md](../evals/report.md).
 
 Accepted pairs go to `chunk_questions`, rejected ones (with a reason) to `chunk_rejections`.
 
