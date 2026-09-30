@@ -146,6 +146,7 @@ Order: **3.1 → 3.2**. 3.2 needs 2.1 and 2.5 done. 3.3–3.6 independent (3.6 c
 - **`THRESHOLD_HIGH` (0.65) and `THRESHOLD_STRESSED` (0.47) both return `"stressed"`** **[V: tcn-worker.js]**, so the 0.65 tier does nothing. **⚠ D3** Default: remove `THRESHOLD_HIGH`. Alternative: add a distinct level.
 - Worker ignores the `wasmDir` it receives and hardcodes the path **[V]**. Use the parameter.
 - `analyseClip` transfers `pcm.buffer`, detaching the caller's array **[V]**. Transfer a copy.
+- **The stutter flag fires on fluent speech** **[V: 2026-09-30, Qwen3-ASR on 14 generated clips]**. `analyze_disfluencies` counts "like" as a filler (`DISFLUENCY_MARKERS`) and counts a repeated function word inside a window as a repetition (`count_windowed_repetitions`, "by **the** window and watch **the** rain"), so a clean 12-word sentence ("Would you like to sit by the window and watch the rain?") scores 2/12 and is flagged `stutter=True`; 4 of 14 clips were flagged, none of them stuttered. Short transcripts make the rate jump. Fix: drop "like" and require a repeated *content* word (or a minimum transcript length) before flagging, then re-check on these clips.
 - Feature parity with training **[I: cannot check from here]**: add a golden test, one fixed WAV → expected 8 probabilities from the Python training/export code, within tolerance.
 **Done when** a Node test shows the first clip has no zero padding; the golden test passes; thresholds behave per D3.
 
