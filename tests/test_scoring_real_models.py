@@ -18,10 +18,6 @@ pytestmark = pytest.mark.gpu
 # the real models). strict xfail: when scoring is fixed these start passing, fail as XPASS,
 # and the entry should be deleted.
 KNOWN_MISSES = {
-    "cutoff": (
-        "answers cut off mid-sentence still score 0.8-1.0: the only penalty is proportional to the "
-        "missing length, and the lexical/bi-encoder/NLI stages don't notice a missing tail"
-    ),
     "terminology": "correct answers in different jargon are scored ~0.28 (NLI says neutral, bi-encoder is 0.81)",
 }
 

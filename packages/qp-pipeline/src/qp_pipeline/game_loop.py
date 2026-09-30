@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import random
+import re
 import sys
 import uuid
 from collections import defaultdict  # You can move this import to the top of the file
@@ -88,13 +89,53 @@ QUOTE_MIN_CHARS = 40  # require substantive quotes
 NEUTRAL_FLOOR: float = float(os.environ.get("SCORING_NEUTRAL_FLOOR", "0.35"))
 MIN_LEXICAL_WORDS = 4  # answers shorter than this cannot pass via lexical alone
 
-# Length-ratio guard — flags suspicious answer lengths for penalty/override
-LENGTH_RATIO_MIN = 0.85  # below this → likely cutoff / incomplete
-LENGTH_RATIO_MAX = 1.50  # above this → likely rambling / hallucination
+# Length guard — flags suspicious answer lengths for penalty/override.
+# The ratio checks only mean something against a reference long enough to set an expectation. The pipeline's
+# generated references are often 10-20 words, where a correct answer may be a few words or several times longer
+# (see evals/scoring_report.md), so there they are skipped and only a real cut-off or extreme length is flagged.
+LENGTH_CHECK_MIN_REF_WORDS = 40  # the ratio checks below apply only to references at least this long
+LENGTH_RATIO_MIN = 0.85  # long references: below this → likely cutoff / incomplete
+LENGTH_RATIO_MAX = 1.50  # long references: above this → likely rambling / hallucination
+RAMBLING_MIN_WORDS = 90  # short references: only an answer at least this long is flagged as rambling
+CUTOFF_PENALTY = 0.50  # similarity multiplier for an answer that stops mid-sentence
+
+# Difficulty adaptation (InterviewSession.evaluate_turn): EMA of the score, then two thresholds
+DIFFICULTY_ALPHA = 0.3
+DIFFICULTY_HARD_ABOVE = 0.75
+DIFFICULTY_EASY_BELOW = 0.35
 # ── Logging ──────────────────────────────────────────────────────────────────
 
 
 logger = logging.getLogger("GameLoop")
+
+
+_DANGLING = frozenset(
+    "a an the of to in on at by for with from into onto over as and or but nor that which who whose whom than then so if "
+    "when while because although is are was were be been being has have had can could will would shall should may might "
+    "must do does did not no this these those their its our your".split()
+)
+_SUBORDINATORS = frozenset("before after until when if that because while since unless although once whether".split())
+_PRONOUNS = frozenset("it its them they he she we you".split())
+_TERMINAL = ".!?…\"')]”’"
+
+
+def _looks_cut_off(text: str, reference: str = "") -> bool:
+    """True when the answer stops mid-sentence: no closing punctuation and it ends on a function word
+    ("... sends an"), on a pronoun after a subordinator ("... before it"), or on a truncated word that starts a
+    longer word of the reference ("... passed through a soft"). Short but complete answers are not cut off."""
+    t = text.strip()
+    if not t or t[-1] in _TERMINAL:
+        return False
+    words = re.findall(r"[A-Za-z']+", t.lower())
+    if not words:
+        return False
+    last = words[-1]
+    if last in _DANGLING:
+        return True
+    if len(words) >= 2 and last in _PRONOUNS and words[-2] in _SUBORDINATORS:
+        return True
+    ref_words = set(re.findall(r"[A-Za-z']+", reference.lower()))
+    return len(last) >= 3 and last not in ref_words and any(w.startswith(last) and len(w) > len(last) for w in ref_words)
 
 
 def _quote_is_grounded(quote: str, content: str) -> tuple[bool, str]:
@@ -533,9 +574,18 @@ class LogicEngine:
         # 1. Lexical (bidirectional — always run, no shortcut)
         lexical_score = self._lexical_score(user_text, q.answer)
 
-        # Length ratio guard
+        # Length guard (see the constants): ratio checks only against a long reference; a cut-off is judged by how
+        # the answer ends, so a short but complete answer is not punished
         len_ratio = len(user_text) / max(len(q.answer), 1)
-        length_suspicious = not (LENGTH_RATIO_MIN <= len_ratio <= LENGTH_RATIO_MAX)
+        long_ref = len(q.answer.split()) >= LENGTH_CHECK_MIN_REF_WORDS
+        too_short = long_ref and len_ratio < LENGTH_RATIO_MIN
+        if long_ref:
+            too_long = len_ratio > LENGTH_RATIO_MAX
+        else:
+            too_long = len(user_text.split()) >= RAMBLING_MIN_WORDS and len_ratio > LENGTH_RATIO_MAX
+        cut_off = _looks_cut_off(user_text, q.answer)
+        length_suspicious = too_short or too_long or cut_off
+        length_flag = "cut_off" if (too_short or cut_off) else "too_long" if too_long else ""
 
         # Quote grounding check (is the full reference contained in the user text?)
         quote_verdict, _quote_reason = _quote_is_grounded(
@@ -584,14 +634,18 @@ class LogicEngine:
             # If CE says contradiction with high confidence, don't let lexical override
 
         # 5. Length penalty — proportionally punishes incomplete / cut-off answers
-        if len_ratio < LENGTH_RATIO_MIN:
-            penalty = len_ratio / LENGTH_RATIO_MIN
+        penalty = 1.0
+        if too_short:
+            penalty = min(penalty, len_ratio / LENGTH_RATIO_MIN)
+        if cut_off:
+            penalty = min(penalty, CUTOFF_PENALTY)
+        if penalty < 1.0:
             similarity = similarity * penalty
             grader_used += " (len penalty)"
 
         # 6. Feedback
         feedback = self._build_feedback(
-            similarity, bi_score, lexical_score, len_ratio, nli_result
+            similarity, bi_score, lexical_score, len_ratio, nli_result, length_flag
         )
 
         return TurnResult(
@@ -616,6 +670,7 @@ class LogicEngine:
         lexical_score: float,
         len_ratio: float,
         nli: Optional[NLIResult],
+        length_flag: Optional[str] = None,
     ) -> str:
         """
         Generate specific feedback using all available signals.
@@ -624,13 +679,18 @@ class LogicEngine:
         gets guidance before NLI-based feedback, since the score is already
         penalised and the feedback should explain why.
         """
-        # Length guard feedback (checked before NLI — score was already penalised)
-        if len_ratio < LENGTH_RATIO_MIN:
+        # Length guard feedback (checked before NLI — score was already penalised). analyze_response passes
+        # an explicit flag; callers that do not (length_flag None) get the plain ratio rule.
+        if length_flag is None:
+            length_flag = (
+                "cut_off" if len_ratio < LENGTH_RATIO_MIN else "too_long" if len_ratio > LENGTH_RATIO_MAX else ""
+            )
+        if length_flag == "cut_off":
             return (
                 "Your answer appears to be cut off or significantly shorter than expected. "
                 "Please provide a complete explanation."
             )
-        if len_ratio > LENGTH_RATIO_MAX:
+        if length_flag == "too_long":
             return (
                 "Your answer is substantially longer than the reference. "
                 "Please check that you have not introduced incorrect details."
@@ -726,13 +786,13 @@ class InterviewSession:
         result.timestamp = datetime.now(timezone.utc).isoformat()
         self.ctx.history.append(result)
 
-        alpha = 0.3
+        alpha = DIFFICULTY_ALPHA
         self.ctx.difficulty_score = (
             alpha * result.confidence + (1 - alpha) * self.ctx.difficulty_score
         )
-        if self.ctx.difficulty_score > 0.75:
+        if self.ctx.difficulty_score > DIFFICULTY_HARD_ABOVE:
             self.ctx.difficulty_label = "Hard"
-        elif self.ctx.difficulty_score < 0.35:
+        elif self.ctx.difficulty_score < DIFFICULTY_EASY_BELOW:
             self.ctx.difficulty_label = "Easy"
         else:
             self.ctx.difficulty_label = "Medium"

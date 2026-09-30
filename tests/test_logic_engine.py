@@ -120,23 +120,80 @@ def test_bi_score_is_clamped_to_unit_interval(engine, q, fake_models):
 # ------------------------------------------------------------------ length guard
 
 
-def test_short_answer_is_penalised_proportionally(engine, q, fake_models):
-    short = "alpha beta gamma delta epsilon zeta eta"  # 39 chars -> ratio ≈ 0.61
-    ratio = len(short) / len(REF)
+LONG_REF = " ".join(f"word{i}" for i in range(50))  # 50 words: long enough for the ratio checks
+assert len(LONG_REF.split()) >= gl.LENGTH_CHECK_MIN_REF_WORDS
+
+
+def long_q():
+    return QuestionObj("q-long", "Explain it.", LONG_REF, "Fact", "Medium", [])
+
+
+def score_long(engine, answer, fake_models, bi_vec=V_0_6):
+    bi, ce = fake_models
+    bi.vectors = {LONG_REF: V_REF, answer: bi_vec}
+    ce.logits = (0.0, 0.3, 0.0)  # CE ignored -> similarity == bi (before any penalty)
+    return engine.analyze_response(long_q(), answer)
+
+
+def test_long_reference_penalises_a_short_answer_proportionally(engine, fake_models):
+    short = " ".join(f"word{i}" for i in range(20)) + "."  # 40% of the reference
+    r = score_long(engine, short, fake_models)
+    ratio = len(short) / len(LONG_REF)
     assert ratio < gl.LENGTH_RATIO_MIN
-    r = score(engine, q, short, V_0_6, (0.0, 0.3, 0.0), fake_models)  # CE ignored -> similarity == bi
-    assert r.length_ratio == pytest.approx(ratio)
     assert r.similarity == pytest.approx(r.bi_score * ratio / gl.LENGTH_RATIO_MIN, abs=1e-4)
-    assert r.grader.endswith("(len penalty)")
-    assert "cut off" in r.feedback
+    assert r.grader.endswith("(len penalty)") and "cut off" in r.feedback
 
 
-def test_long_answer_is_flagged_but_not_penalised(engine, q, fake_models):
-    long_ans = ANS + " " + ANS
-    assert len(long_ans) / len(REF) > gl.LENGTH_RATIO_MAX
-    r = score(engine, q, long_ans, V_0_6, (0.0, 0.3, 0.0), fake_models)
+def test_long_reference_flags_a_rambling_answer_without_penalty(engine, fake_models):
+    rambling = " ".join(f"word{i}" for i in range(50)) + " " + " ".join(f"extra{i}" for i in range(40)) + "."
+    assert len(rambling) / len(LONG_REF) > gl.LENGTH_RATIO_MAX
+    r = score_long(engine, rambling, fake_models)
     assert r.similarity == pytest.approx(r.bi_score)
     assert "longer than the reference" in r.feedback
+
+
+def test_short_reference_does_not_punish_a_short_complete_answer(engine, q, fake_models):
+    """Generated references are 10-20 words; a correct 3-word answer is neither cut off nor penalised."""
+    answer = "quick brown foxes."
+    assert len(answer) / len(REF) < gl.LENGTH_RATIO_MIN
+    r = score(engine, q, answer, V_0_6, (0.0, 0.3, 0.0), fake_models)
+    assert r.similarity == pytest.approx(r.bi_score) and "len penalty" not in r.grader
+    assert "cut off" not in r.feedback
+
+
+def test_short_reference_does_not_call_a_normal_longer_answer_rambling(engine, q, fake_models):
+    answer = " ".join(["quick brown foxes jump over lazy dogs while singing"] * 5) + "."  # 45 words, ratio > 3
+    assert len(answer) / len(REF) > gl.LENGTH_RATIO_MAX and len(answer.split()) < gl.RAMBLING_MIN_WORDS
+    r = score(engine, q, answer, V_0_6, (0.0, 0.3, 0.0), fake_models)
+    assert r.similarity == pytest.approx(r.bi_score)
+    assert "longer than the reference" not in r.feedback
+    very_long = " ".join(["quick brown foxes jump over lazy dogs while singing"] * 12) + "."
+    assert len(very_long.split()) >= gl.RAMBLING_MIN_WORDS
+    assert "longer than the reference" in score(engine, q, very_long, V_0_6, (0.0, 0.3, 0.0), fake_models).feedback
+
+
+def test_answer_that_stops_mid_sentence_is_penalised(engine, q, fake_models):
+    cut = "quick brown foxes jump over lazy dogs while the"
+    r = score(engine, q, cut, V_0_6, (0.0, 0.3, 0.0), fake_models)
+    assert r.similarity == pytest.approx(r.bi_score * gl.CUTOFF_PENALTY, abs=1e-4)
+    assert r.grader.endswith("(len penalty)") and "cut off" in r.feedback
+
+
+@pytest.mark.parametrize(
+    "text, reference, expected",
+    [
+        ("The client sends an", "", True),  # ends on a function word
+        ("The follower becomes a candidate before it", "", True),  # pronoun after a subordinator
+        ("then scaled and passed through a soft", "a softmax function", True),  # truncated word of the reference
+        ("The encoder has N = 6 identical layers.", "", False),  # closing punctuation
+        ("Six.", "The encoder has N = 6 identical layers.", False),  # short but complete
+        ("They are concatenated and projected once more", "", False),  # no full stop, ends on a content word
+        ("Queries and keys have dimension d_k", "", False),
+        ("", "anything", False),
+    ],
+)
+def test_cut_off_detection(text, reference, expected):
+    assert gl._looks_cut_off(text, reference) is expected
 
 
 # ------------------------------------------------------------- lexical override
@@ -373,3 +430,13 @@ def test_fake_models_are_actually_used(fake_models):
     bi, ce = fake_models
     assert isinstance(bi, FakeBiEncoder) and isinstance(ce, FakeCrossEncoder)
     assert LogicEngine._get_bi_encoder() is bi and LogicEngine._get_ce_model() is ce
+
+
+def test_difficulty_rule_uses_the_named_constants(db, fake_models, monkeypatch):
+    bi, ce = fake_models
+    monkeypatch.setattr(gl, "DIFFICULTY_HARD_ABOVE", 0.6)
+    s = _session(db, [(f"Q{i}?", REF) for i in range(3)])
+    s.start_interview()
+    ce.logits = E4
+    s.evaluate_turn(REF)  # score 0.65 > 0.6
+    assert s.ctx.difficulty_label == "Hard"
