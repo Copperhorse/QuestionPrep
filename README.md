@@ -8,6 +8,9 @@ doing, and a browser-side model watches your voice for stress signals.
 Everything runs locally: FastAPI backend, SQLite + ChromaDB storage, a `llama serve` process for
 question generation, and sentence-transformers / Docling / Qwen3-ASR for the rest.
 
+**Demo:** [screen recording walkthrough](https://drive.google.com/file/d/1c_G2rpK4Ie3387YDsyU_6MCqQrjS5iZa/view)
+covering ingestion, question generation and validation, and a spoken interview with scoring.
+
 ## How it works
 
 ```
