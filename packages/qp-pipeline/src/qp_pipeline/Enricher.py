@@ -131,9 +131,7 @@ def _ensure_dict(value: Any) -> Dict[str, Any]:
         logger.warning("JSON parsed as single-element list — unwrapping to dict")
         return value[0]
     if isinstance(value, list) and value:
-        logger.warning(
-            f"JSON parsed as list with {len(value)} elements — expected a dict. Returning empty."
-        )
+        logger.warning(f"JSON parsed as list with {len(value)} elements — expected a dict. Returning empty.")
     return {}
 
 
@@ -148,9 +146,7 @@ def get_questions_per_difficulty(estimated_tokens: int) -> int:
 
 class AnswerValidator:
     SIMILARITY_THRESHOLD = 0.50
-    LEXICAL_OVERLAP_THRESHOLD = (
-        0.30  # Baseline gate: must have at least 30% word overlap
-    )
+    LEXICAL_OVERLAP_THRESHOLD = 0.30  # Baseline gate: must have at least 30% word overlap
     ENTAILMENT_THRESHOLD = 0.60
     CONTRADICTION_THRESHOLD = 0.60
     MIN_SENTENCES = 1
@@ -165,9 +161,7 @@ class AnswerValidator:
         self.bi_encoder = models.get_bi_encoder(bi_model_name)
         self.cross_encoder = models.get_cross_encoder(ce_model_name)
 
-    def validate(
-        self, question: str, answer: str, chunk: str, source_quote: str
-    ) -> Tuple[bool, str]:
+    def validate(self, question: str, answer: str, chunk: str, source_quote: str) -> Tuple[bool, str]:
         if not answer or not answer.strip():
             return False, "Empty answer"
 
@@ -189,9 +183,7 @@ class AnswerValidator:
             )
 
         # GATE 2: Bi-Encoder Similarity (Answer vs Quote & Answer vs Chunk)
-        embeddings = self.bi_encoder.encode(
-            [answer, source_quote, chunk], convert_to_tensor=True
-        )
+        embeddings = self.bi_encoder.encode([answer, source_quote, chunk], convert_to_tensor=True)
         ans_emb, quote_emb, chunk_emb = embeddings[0], embeddings[1], embeddings[2]
 
         # Use .item() to safely extract the scalar value and avoid PyTorch ValueError
@@ -245,10 +237,7 @@ class AnswerValidator:
                 "since",
             }
             answer_words_set = set(answer.lower().split())
-            if not any(
-                w in answer.lower() if " " in w else w in answer_words_set
-                for w in causal
-            ):
+            if not any(w in answer.lower() if " " in w else w in answer_words_set for w in causal):
                 return False, "Why/How-question lacks causal/mechanism phrase"
 
         return True, ""
@@ -408,10 +397,7 @@ class LLMClient:
             if not q:
                 continue
 
-            if any(
-                fuzz.token_sort_ratio(q, s) > DEDUP_SIMILARITY_THRESHOLD
-                for s in seen_qs
-            ):
+            if any(fuzz.token_sort_ratio(q, s) > DEDUP_SIMILARITY_THRESHOLD for s in seen_qs):
                 continue
 
             if quote and any(fuzz.partial_ratio(quote, sq) > 90 for sq in seen_quotes):
@@ -495,9 +481,7 @@ class LLMClient:
         all_candidates: List[Dict] = []
 
         for difficulty, instruction in difficulty_instructions.items():
-            prompt = self.prompts.questions(
-                chunk["content"], context_str, difficulty, instruction, per_diff
-            )
+            prompt = self.prompts.questions(chunk["content"], context_str, difficulty, instruction, per_diff)
             sys_prompt, user_prompt = prompt.system, prompt.user
             result = self._call_model(sys_prompt, user_prompt, QUESTIONS_ANSWER_TOKENS)
             raw = result.get("qa_pairs", [])
@@ -526,9 +510,7 @@ class LLMClient:
 
         return self._deduplicate_candidates(all_candidates)
 
-    def _generate_combined(
-        self, chunk: Dict, context_str: str, per_diff: int, content_type: str
-    ) -> List[Dict]:
+    def _generate_combined(self, chunk: Dict, context_str: str, per_diff: int, content_type: str) -> List[Dict]:
         """One call returns questions AND answers (prompt sets with combined=True)."""
         prompt = self.prompts.combined_qa(chunk["content"], context_str, per_diff, content_type)
         result = self._call_model(prompt.system, prompt.user, 600 + 350 * per_diff * 3)
@@ -549,9 +531,7 @@ class LLMClient:
             candidates.append(item)
         return self._deduplicate_candidates(candidates)
 
-    def generate_reference_answer(
-        self, question: str, chunk_content: str, source_quote: str = ""
-    ) -> str:
+    def generate_reference_answer(self, question: str, chunk_content: str, source_quote: str = "") -> str:
         prompt = self.prompts.answer(question, chunk_content, source_quote)
         sys_prompt, user_prompt = prompt.system, prompt.user
         return self._chat(sys_prompt, user_prompt, REFERENCE_ANSWER_TOKENS)
@@ -626,29 +606,19 @@ class EnrichmentManager:
         if chunk.get("existing_summary") and self.db.get_questions_for_chunk(chunk_id):
             return True, chunk.get("existing_summary", "")
 
-        console.rule(
-            f"[bold cyan]Chunk {chunk_id[:8]}[/] | {tokens} tokens | type={ctype}"
-        )
+        console.rule(f"[bold cyan]Chunk {chunk_id[:8]}[/] | {tokens} tokens | type={ctype}")
 
-        meta = self.llm.generate_metadata(
-            content, context_str, estimated_tokens=tokens, content_type=ctype
-        )
+        meta = self.llm.generate_metadata(content, context_str, estimated_tokens=tokens, content_type=ctype)
         if not meta:
             if tokens < MIN_TOKENS_FOR_METADATA:
-                self.db.save_rejections(
-                    chunk_id, [{"reason": "Too short for metadata"}]
-                )
+                self.db.save_rejections(chunk_id, [{"reason": "Too short for metadata"}])
                 return True, ""
-            self.db.save_rejections(
-                chunk_id, [{"reason": "Metadata generation failed"}]
-            )
+            self.db.save_rejections(chunk_id, [{"reason": "Metadata generation failed"}])
             return False, ""
 
         meta["tags"] = self.llm._normalize_tags(meta.get("tags", []))
         meta["tags"] = self.llm._verify_tags_grounded(meta["tags"], content)
-        meta["triplets"] = self.llm._verify_triplets_grounded(
-            meta.get("triplets", []), content
-        )
+        meta["triplets"] = self.llm._verify_triplets_grounded(meta.get("triplets", []), content)
         self.db.save_enrichment(chunk_id, meta)
 
         if tokens < MIN_TOKENS_FOR_QA:
@@ -705,10 +675,7 @@ class EnrichmentManager:
                 question, content, source_quote
             )
 
-            if (
-                not answer
-                or "NOT ENOUGH INFORMATION" in answer.replace("_", " ").upper()
-            ):
+            if not answer or "NOT ENOUGH INFORMATION" in answer.replace("_", " ").upper():
                 rejected_qa.append(
                     {
                         "level": level,
@@ -795,9 +762,7 @@ class EnrichmentManager:
                 next_id = chunk.get("next_chunk_id")
                 if next_id and next_id in chunk_map:
                     parts.append(f"NEXT: {chunk_map[next_id][:150]}")
-                context_str = (
-                    "\n".join(parts) if parts else "No adjacent structural chunks"
-                )
+                context_str = "\n".join(parts) if parts else "No adjacent structural chunks"
             else:
                 context_str = "History:\n" + "\n".join([f"- {s}" for s in history])
 
@@ -820,9 +785,7 @@ class EnrichmentManager:
             done.update(files)
             server_down = False
             with ThreadPoolExecutor(MAX_WORKERS) as ex:
-                futures = {
-                    ex.submit(self.enrich_single_file, fid): fid for fid in files
-                }
+                futures = {ex.submit(self.enrich_single_file, fid): fid for fid in files}
                 for future in as_completed(futures):
                     try:
                         future.result()

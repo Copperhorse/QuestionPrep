@@ -11,7 +11,5 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_node_suite_passes():
-    result = subprocess.run(
-        ["node", "--test", str(ROOT / "tests" / "js")], capture_output=True, text=True, timeout=120
-    )
+    result = subprocess.run(["node", "--test", str(ROOT / "tests" / "js")], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-1000:]

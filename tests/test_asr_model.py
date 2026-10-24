@@ -19,7 +19,10 @@ def test_qp_asr_model_folder_wins_over_everything(tmp_path):
 
 
 def test_qp_asr_model_can_be_a_hugging_face_id(tmp_path):
-    assert resolve_asr_model({"QP_ASR_MODEL": "someone/their-asr"}, cwd=tmp_path, root=tmp_path) == ("someone/their-asr", [])
+    assert resolve_asr_model({"QP_ASR_MODEL": "someone/their-asr"}, cwd=tmp_path, root=tmp_path) == (
+        "someone/their-asr",
+        [],
+    )
 
 
 def test_qp_asr_model_that_is_neither_folder_nor_id_is_an_error(tmp_path):

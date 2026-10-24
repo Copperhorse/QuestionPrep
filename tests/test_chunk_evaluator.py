@@ -32,9 +32,7 @@ def test_empty_or_tiny_rejected(ev, text):
     assert (r["should_use"], r["reason"]) == (False, "Too short/Empty")
 
 
-@pytest.mark.parametrize(
-    "header", ["Table of Contents", "References", "Bibliography", "Acknowledgements", "Index"]
-)
+@pytest.mark.parametrize("header", ["Table of Contents", "References", "Bibliography", "Acknowledgements", "Index"])
 def test_excluded_headers_rejected(ev, header):
     r = ev.evaluate_chunk(PROSE, {"section_header": header})
     assert r["should_use"] is False
@@ -108,9 +106,7 @@ def test_evaluate_chunks_statistics(ev):
 
 
 def test_filter_chunks_returns_only_usable(ev):
-    kept = ev.filter_chunks(
-        [{"content": PROSE, "metadata": {}}, {"content": "", "metadata": {}}]
-    )
+    kept = ev.filter_chunks([{"content": PROSE, "metadata": {}}, {"content": "", "metadata": {}}])
     assert len(kept) == 1 and kept[0]["evaluation"]["should_use"]
 
 

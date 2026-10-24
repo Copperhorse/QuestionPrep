@@ -18,8 +18,12 @@ def world(app_env, client, users):
     started = client.post("/api/interview/start", headers=ha, json={"file_id": file_id})
     assert started.status_code == 200, started.text
     return {
-        "alice": alice, "ha": ha, "bob": bob, "hb": hb,
-        "file_id": file_id, "sid": started.json()["session_id"],
+        "alice": alice,
+        "ha": ha,
+        "bob": bob,
+        "hb": hb,
+        "file_id": file_id,
+        "sid": started.json()["session_id"],
     }
 
 
@@ -107,9 +111,7 @@ def test_profile_returns_only_the_callers_own_record(client, world):
 
 def test_a_body_supplied_user_id_is_ignored(client, world):
     """Legacy clients still send user_id; the token must win."""
-    res = client.post(
-        "/api/interview/start", headers=world["hb"], json={"user_id": world["alice"], "file_id": None}
-    )
+    res = client.post("/api/interview/start", headers=world["hb"], json={"user_id": world["alice"], "file_id": None})
     assert res.status_code == 404
 
 

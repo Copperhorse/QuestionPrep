@@ -146,14 +146,7 @@ def analyze_disfluencies(transcript: str) -> dict:
     windowed_reps = count_windowed_repetitions(words)
     phrase_reps = count_phrase_repetitions(words)
 
-    total_disfluencies = (
-        filled_pauses
-        + prolongations
-        + false_starts
-        + adjacent_reps
-        + windowed_reps
-        + phrase_reps
-    )
+    total_disfluencies = filled_pauses + prolongations + false_starts + adjacent_reps + windowed_reps + phrase_reps
     disfluency_rate = total_disfluencies / total_words
 
     return {
@@ -227,9 +220,7 @@ def decode_opus_bytes(opus_bytes: bytes, sample_rate: int = 16000) -> np.ndarray
             stderr=subprocess.DEVNULL,
         )
         if result.returncode != 0:
-            raise RuntimeError(
-                "ffmpeg failed to decode audio (both pipe and file path tried)"
-            )
+            raise RuntimeError("ffmpeg failed to decode audio (both pipe and file path tried)")
         return _pcm_from_stdout(result.stdout)
     finally:
         Path(tmp_in_path).unlink(missing_ok=True)
@@ -268,9 +259,7 @@ class SpeechToText:
     def __init__(self):
         model_id, tried = resolve_asr_model()  # QP_ASR_MODEL, a local folder, or the Hugging Face id
         try:
-            self.model = Qwen3ASRModel.from_pretrained(
-                model_id, dtype=torch.float32, device_map="cpu"
-            )
+            self.model = Qwen3ASRModel.from_pretrained(model_id, dtype=torch.float32, device_map="cpu")
         except OSError as e:
             raise RuntimeError(load_error_message(model_id, tried, e)) from e
         self.audio_buffer = []
@@ -287,9 +276,7 @@ class SpeechToText:
             Path(tmp_path).unlink(missing_ok=True)
 
     def transcribe_chunk(self, byte_chunk: bytes) -> str:
-        audio_np = (
-            np.frombuffer(byte_chunk, dtype=np.int16).astype(np.float32) / 32768.0
-        )
+        audio_np = np.frombuffer(byte_chunk, dtype=np.int16).astype(np.float32) / 32768.0
         return self._transcribe_array(audio_np)
 
     def transcribe_opus_bytes(self, opus_bytes: bytes) -> str:
@@ -375,6 +362,4 @@ if __name__ == "__main__":
         (False, False),
     ]:
         r = combine_stress_signals(model_out, stutter)
-        print(
-            f"  model={model_out}, stutter={stutter} -> [{r['level']}] {r['message']}"
-        )
+        print(f"  model={model_out}, stutter={stutter} -> [{r['level']}] {r['message']}")

@@ -89,9 +89,16 @@ class StubLLM:
         if reasoning is not None:
             message["reasoning_content"] = reasoning
         return {
-            "id": "x", "object": "chat.completion", "created": 0, "model": "stub",
+            "id": "x",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "stub",
             "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-            "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "total_tokens": prompt_tokens + completion_tokens},
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            },
         }
 
     def _respond(self, kind, mode):

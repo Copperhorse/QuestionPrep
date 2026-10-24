@@ -25,11 +25,7 @@ class DBManager:
         self.logger.setLevel(log_level)
         if not self.logger.handlers:
             handler = logging.StreamHandler()
-            handler.setFormatter(
-                logging.Formatter(
-                    "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-                )
-            )
+            handler.setFormatter(logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s"))
             self.logger.addHandler(handler)
         self._init_db()
 
@@ -92,9 +88,7 @@ class DBManager:
             self.logger.error(f"Failed to fetch simhashes for user: {e}")
             return {}
 
-    def get_file_by_sha256_for_user(
-        self, user_id: str, sha256: str
-    ) -> Optional[Dict[str, Any]]:
+    def get_file_by_sha256_for_user(self, user_id: str, sha256: str) -> Optional[Dict[str, Any]]:
         """The user's existing file with exactly these bytes, if any."""
         sql = """
             SELECT f.file_id, f.file_name
@@ -110,9 +104,7 @@ class DBManager:
 
     def get_file_name(self, file_id: str) -> Optional[str]:
         with self._connection() as con:
-            row = con.execute(
-                "SELECT file_name FROM files WHERE file_id = ?", (file_id,)
-            ).fetchone()
+            row = con.execute("SELECT file_name FROM files WHERE file_id = ?", (file_id,)).fetchone()
         return row["file_name"] if row else None
 
     @contextmanager
@@ -252,33 +244,15 @@ class DBManager:
                 )
             """)
 
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_session_results_user ON session_results(user_id);"
-            )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_chunks_file      ON chunks(file_id);"
-            )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_chunks_use       ON chunks(should_use);"
-            )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_enrich_chunk     ON chunk_enrichments(chunk_id);"
-            )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_questions_chunk  ON chunk_questions(chunk_id);"
-            )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_rejections_chunk ON chunk_rejections(chunk_id);"
-            )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_rejections_reason ON chunk_rejections(reason);"
-            )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_user_files_user  ON user_files(user_id);"
-            )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_user_files_file  ON user_files(file_id);"
-            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_session_results_user ON session_results(user_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_chunks_file      ON chunks(file_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_chunks_use       ON chunks(should_use);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_enrich_chunk     ON chunk_enrichments(chunk_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_questions_chunk  ON chunk_questions(chunk_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_rejections_chunk ON chunk_rejections(chunk_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_rejections_reason ON chunk_rejections(reason);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_user_files_user  ON user_files(user_id);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_user_files_file  ON user_files(file_id);")
 
             # Safe migrations
             for migration in [
@@ -310,9 +284,7 @@ class DBManager:
 
     def _email_taken(self, con, email: str, except_user_id: Optional[str] = None) -> bool:
         # LOWER() also catches legacy rows that were stored with capitals.
-        row = con.execute(
-            "SELECT user_id FROM users WHERE LOWER(email) = ?", (email,)
-        ).fetchone()
+        row = con.execute("SELECT user_id FROM users WHERE LOWER(email) = ?", (email,)).fetchone()
         return bool(row) and row["user_id"] != except_user_id
 
     def create_user(self, username: str, email: str, password: str) -> Optional[str]:
@@ -340,9 +312,7 @@ class DBManager:
             self.logger.info(f"Created user '{username}' → {user_id[:8]}")
             return user_id
         except sqlite3.IntegrityError:
-            self.logger.error(
-                f"Failed to create user '{username}' — username or email already exists"
-            )
+            self.logger.error(f"Failed to create user '{username}' — username or email already exists")
             return None
         except Exception as e:
             self.logger.error(f"create_user failed: {e}")
@@ -437,9 +407,7 @@ class DBManager:
                 if self._email_taken(con, new_email, except_user_id=user_id):
                     self.logger.error(f"Email {new_email} is already in use.")
                     return False
-                cur = con.execute(
-                    "UPDATE users SET email = ? WHERE user_id = ?", (new_email, user_id)
-                )
+                cur = con.execute("UPDATE users SET email = ? WHERE user_id = ?", (new_email, user_id))
                 return cur.rowcount > 0
         except sqlite3.IntegrityError:
             self.logger.error(f"Email {new_email} is already in use.")
@@ -497,9 +465,7 @@ class DBManager:
                 row = con.execute(sql, (session_id,)).fetchone()
             if row:
                 result = dict(row)
-                result["history"] = (
-                    json.loads(result["history_json"]) if result["history_json"] else []
-                )
+                result["history"] = json.loads(result["history_json"]) if result["history_json"] else []
                 del result["history_json"]
                 return result
             return None
@@ -515,16 +481,12 @@ class DBManager:
             results = []
             for r in rows:
                 result = dict(r)
-                result["history"] = (
-                    json.loads(result["history_json"]) if result["history_json"] else []
-                )
+                result["history"] = json.loads(result["history_json"]) if result["history_json"] else []
                 del result["history_json"]
                 results.append(result)
             return results
         except Exception as e:
-            self.logger.error(
-                f"Failed to fetch session results for user {user_id}: {e}"
-            )
+            self.logger.error(f"Failed to fetch session results for user {user_id}: {e}")
             return []
 
     def list_session_summaries(self, user_id: str, limit: int = 100) -> List[Dict[str, Any]]:
@@ -603,9 +565,7 @@ class DBManager:
     def get_all_files(self) -> List[Dict[str, Any]]:
         try:
             with self._connection() as con:
-                rows = con.execute(
-                    "SELECT * FROM files ORDER BY processed_at DESC"
-                ).fetchall()
+                rows = con.execute("SELECT * FROM files ORDER BY processed_at DESC").fetchall()
             return [dict(r) for r in rows]
         except Exception as e:
             self.logger.error(f"get_all_files failed: {e}")
@@ -618,9 +578,7 @@ class DBManager:
         """
         try:
             with self._connection() as con:
-                rows = con.execute(
-                    "SELECT chunk_id FROM chunks WHERE file_id = ?", (file_id,)
-                ).fetchall()
+                rows = con.execute("SELECT chunk_id FROM chunks WHERE file_id = ?", (file_id,)).fetchall()
             return [r["chunk_id"] for r in rows]
         except Exception as e:
             self.logger.error(f"get_chunk_ids_for_file failed: {e}")
@@ -640,15 +598,14 @@ class DBManager:
                 """,
                 (file_id, str(error)[:500], now),
             )
-            return con.execute(
-                "SELECT attempts FROM pending_deletions WHERE file_id = ?", (file_id,)
-            ).fetchone()["attempts"]
+            return con.execute("SELECT attempts FROM pending_deletions WHERE file_id = ?", (file_id,)).fetchone()[
+                "attempts"
+            ]
 
     def list_pending_deletions(self) -> List[Dict[str, Any]]:
         with self._connection() as con:
             rows = con.execute(
-                "SELECT file_id, attempts, last_error, updated_at FROM pending_deletions "
-                "ORDER BY updated_at"
+                "SELECT file_id, attempts, last_error, updated_at FROM pending_deletions ORDER BY updated_at"
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -667,9 +624,7 @@ class DBManager:
                 con.execute("DELETE FROM user_files WHERE file_id = ?", (file_id,))
                 con.execute("DELETE FROM pending_deletions WHERE file_id = ?", (file_id,))
 
-                chunk_rows = con.execute(
-                    "SELECT chunk_id FROM chunks WHERE file_id = ?", (file_id,)
-                ).fetchall()
+                chunk_rows = con.execute("SELECT chunk_id FROM chunks WHERE file_id = ?", (file_id,)).fetchall()
                 chunk_ids = [row["chunk_id"] for row in chunk_rows]
 
                 if chunk_ids:
@@ -694,9 +649,7 @@ class DBManager:
 
                 deleted = cur.rowcount > 0
                 if deleted:
-                    self.logger.info(
-                        f"Successfully deleted file {file_id} and all related data."
-                    )
+                    self.logger.info(f"Successfully deleted file {file_id} and all related data.")
                 return deleted
         except Exception as e:
             self.logger.error(f"Failed to delete file {file_id}: {e}")
@@ -863,9 +816,7 @@ class DBManager:
             self.logger.error(f"Failed to save chunks: {e}")
             return False
 
-    def save_file_metadata(
-        self, file_id, file_path, simhash, metadata, content_length, sha256=None
-    ) -> bool:
+    def save_file_metadata(self, file_id, file_path, simhash, metadata, content_length, sha256=None) -> bool:
         data = {
             "file_id": file_id,
             "file_path": str(file_path),
@@ -892,9 +843,7 @@ class DBManager:
             self.logger.error(f"Metadata save failed: {e}")
             return False
 
-    def get_pending_files(
-        self, limit: int = 10, exclude: Optional[List[str]] = None
-    ) -> List[str]:
+    def get_pending_files(self, limit: int = 10, exclude: Optional[List[str]] = None) -> List[str]:
         """
         Files that still have at least one usable chunk nobody has attempted yet.
 

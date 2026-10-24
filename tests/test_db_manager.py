@@ -45,7 +45,12 @@ def test_duplicate_username_or_email_returns_none(db):
 
 def test_user_lookups_never_expose_the_hash(db):
     uid = db.create_user("alice", "alice@example.com", "pw")
-    for user in (db.get_user_by_id(uid), db.get_user_by_username("alice"), db.get_user_by_email("ALICE@example.com"), db.list_users()[0]):
+    for user in (
+        db.get_user_by_id(uid),
+        db.get_user_by_username("alice"),
+        db.get_user_by_email("ALICE@example.com"),
+        db.list_users()[0],
+    ):
         assert user["username"] == "alice"
         assert "password_hash" not in user
     assert db.get_user_by_id("missing") is None
@@ -196,7 +201,9 @@ def test_question_type_is_capitalised_and_defaults_apply(db):
 def test_invalid_difficulty_is_rejected_by_the_schema(db):
     fid = seed_file(db, questions=())
     with pytest.raises(sqlite3.IntegrityError):
-        db.save_questions(_chunk_ids(db, fid)[0], [{"question_text": "Q", "answer_text": "A", "difficulty": "Nightmare"}])
+        db.save_questions(
+            _chunk_ids(db, fid)[0], [{"question_text": "Q", "answer_text": "A", "difficulty": "Nightmare"}]
+        )
 
 
 def test_rejections_are_stored_and_listed_per_file(db):
@@ -269,7 +276,9 @@ def test_delete_all_files_clears_content_but_keeps_users(db):
 def test_session_result_roundtrip(db):
     uid = db.create_user("a", "a@x.com", "pw")
     history = [{"question_id": "q1", "similarity": 0.8}]
-    assert db.save_session_result("s1", uid, "2026-01-01T10:00", "2026-01-01T10:05", 1, 0.8, "Hard", json.dumps(history))
+    assert db.save_session_result(
+        "s1", uid, "2026-01-01T10:00", "2026-01-01T10:05", 1, 0.8, "Hard", json.dumps(history)
+    )
     got = db.get_session_result("s1")
     assert got["history"] == history and "history_json" not in got
     assert (got["questions_attempted"], got["final_difficulty"]) == (1, "Hard")

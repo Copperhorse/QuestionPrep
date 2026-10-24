@@ -189,7 +189,7 @@ def test_full_queues_are_dropped(main):
 def _next_data(lines):
     for line in lines:
         if line.startswith("data: "):
-            return line[len("data: "):]
+            return line[len("data: ") :]
 
 
 def _wait_for_subscribers(main, n):
@@ -265,10 +265,14 @@ def test_pruned_session_line_is_addressed_to_the_owner(main, client, users, capt
     from conftest import seed_file
 
     uid, headers = users.create("alice")
-    sid = client.post("/api/interview/start", headers=headers, json={"file_id": seed_file(main.db, uid)}).json()["session_id"]
+    sid = client.post("/api/interview/start", headers=headers, json={"file_id": seed_file(main.db, uid)}).json()[
+        "session_id"
+    ]
     main._session_last_active[sid] = 0
     asyncio.run(main._prune_expired_sessions())
-    assert [(m, u) for m, u in captured if "pruned" in m] == [(f"[WARNING] sessions: ■ Session {sid[:8]} pruned (TTL expired)", uid)]
+    assert [(m, u) for m, u in captured if "pruned" in m] == [
+        (f"[WARNING] sessions: ■ Session {sid[:8]} pruned (TTL expired)", uid)
+    ]
 
 
 def test_tts_line_is_addressed_to_the_caller(main, client, users, captured, monkeypatch):
@@ -339,7 +343,11 @@ def test_ingest_and_enrichment_lines_are_never_system_wide(main, users, captured
     from fastapi.testclient import TestClient
 
     with TestClient(main.app) as client:
-        client.post("/api/files/ingest", headers=headers, files={"file": ("secret-name.pdf", io.BytesIO(b"%PDF-1.7\nx"), "application/pdf")})
+        client.post(
+            "/api/files/ingest",
+            headers=headers,
+            files={"file": ("secret-name.pdf", io.BytesIO(b"%PDF-1.7\nx"), "application/pdf")},
+        )
     lines = [(m, u) for m, u in captured if "ingest:" in m]
     assert lines and all(u == uid for _, u in lines)
     assert not [m for m, u in captured if u is None and "secret-name" in m]

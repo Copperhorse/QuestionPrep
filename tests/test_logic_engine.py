@@ -239,7 +239,14 @@ def test_short_reference_cannot_be_a_verbatim_hit(engine, fake_models):
         (0.10, 0.80, 0.10, 0.70, 0.70 * (1 + 0.15 * 0.30), "entails"),
         (0.10, 0.80, 0.10, 1.00, 1.00, "entails"),  # clamped at 1
         (0.40, 0.25, 0.35, 0.67, 0.67 * (gl.NEUTRAL_FLOOR + (1 - gl.NEUTRAL_FLOOR) * 0.25), "neutral"),
-        (0.54, 0.30, 0.16, 0.50, 0.50 * (gl.NEUTRAL_FLOOR + (1 - gl.NEUTRAL_FLOOR) * 0.30), "neutral"),  # just under 0.55
+        (
+            0.54,
+            0.30,
+            0.16,
+            0.50,
+            0.50 * (gl.NEUTRAL_FLOOR + (1 - gl.NEUTRAL_FLOOR) * 0.30),
+            "neutral",
+        ),  # just under 0.55
     ],
 )
 def test_apply_nli_adjustment(p_c, p_e, p_n, bi, expected, reason):
@@ -394,7 +401,17 @@ def test_evaluate_turn_payload_shape(db, fake_models):
     s = _session(db, [("Q1?", REF), ("Q2?", REF)])
     s.start_interview()
     ev = s.evaluate_turn(REF)["evaluation"]
-    assert set(ev) >= {"similarity", "bi_score", "lexical_score", "length_ratio", "confidence", "feedback", "grader", "nli_verdict", "nli_scores"}
+    assert set(ev) >= {
+        "similarity",
+        "bi_score",
+        "lexical_score",
+        "length_ratio",
+        "confidence",
+        "feedback",
+        "grader",
+        "nli_verdict",
+        "nli_scores",
+    }
     assert set(ev["nli_scores"]) == {"entailment", "neutral", "contradiction"}
 
 

@@ -69,10 +69,7 @@ class FakeCrossEncoder:
 
     def predict(self, pairs, **_):
         self.calls.append([tuple(p) for p in pairs])
-        rows = [
-            self.logits(p[0], p[1]) if callable(self.logits) else self.logits
-            for p in pairs
-        ]
+        rows = [self.logits(p[0], p[1]) if callable(self.logits) else self.logits for p in pairs]
         return np.asarray(rows, dtype=np.float32)
 
 

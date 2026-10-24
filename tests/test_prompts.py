@@ -18,8 +18,12 @@ def _record(prompts):
     with StubLLM() as stub:
         c = LLMClient(stub.url, timeout=5, max_retries=0, prompts=prompts)
         c.generate_metadata(CHUNK, "History:\n- earlier", estimated_tokens=100)
-        c.generate_question_candidates({"content": CHUNK, "estimated_tokens": 60, "content_type": "prose"}, "History:\n- earlier")
-        c.generate_question_candidates({"content": "$$E=mc^2$$", "estimated_tokens": 250, "content_type": "math"}, "NEXT: x")
+        c.generate_question_candidates(
+            {"content": CHUNK, "estimated_tokens": 60, "content_type": "prose"}, "History:\n- earlier"
+        )
+        c.generate_question_candidates(
+            {"content": "$$E=mc^2$$", "estimated_tokens": 250, "content_type": "math"}, "NEXT: x"
+        )
         c.generate_reference_answer("What is mitosis?", CHUNK, "Mitosis is cell division. Mitosis is cell division.")
         c.generate_reference_answer("What is mitosis?", CHUNK)
         return [[(m["role"], m["content"]) for m in r["messages"]] for r in stub.requests]
@@ -31,7 +35,9 @@ def test_baseline_prompts_are_unchanged():
 
 
 def test_registry_and_default():
-    assert {"baseline", "nohint", "grounded", "fewshot", "bloom_fewshot", "combined", "combined_fewshot"} <= set(PROMPT_SETS)
+    assert {"baseline", "nohint", "grounded", "fewshot", "bloom_fewshot", "combined", "combined_fewshot"} <= set(
+        PROMPT_SETS
+    )
     assert all(ps.name == name for name, ps in PROMPT_SETS.items())
     assert DEFAULT_PROMPT_SET in PROMPT_SETS
 
@@ -53,7 +59,10 @@ def test_env_var_selects_the_set(monkeypatch):
 
 def test_nohint_only_removes_the_reasoning_hint():
     base, nohint = get_prompt_set("baseline"), get_prompt_set("nohint")
-    for a, b in ((base.metadata("t", "c"), nohint.metadata("t", "c")), (base.questions("t", "c", "Easy", "i", 2), nohint.questions("t", "c", "Easy", "i", 2))):
+    for a, b in (
+        (base.metadata("t", "c"), nohint.metadata("t", "c")),
+        (base.questions("t", "c", "Easy", "i", 2), nohint.questions("t", "c", "Easy", "i", 2)),
+    ):
         assert "5 words" in a.system and "5 words" not in b.system
         assert a.user == b.user
     assert base.answer("q", "t", "x" * 30) == nohint.answer("q", "t", "x" * 30)
@@ -64,7 +73,7 @@ def test_strict_sets_forbid_meta_references_and_extras(name):
     ps = get_prompt_set(name)
     q = ps.combined_qa("t", "c", 2, "prose").user if ps.combined else ps.questions("t", "c", "Easy", "i", 2).user
     assert '"the passage"' in q and "Self-contained" in q
-    a = (ps.combined_qa("t", "c", 2, "prose").user if ps.combined else ps.answer("q", "t", "x" * 30).user)
+    a = ps.combined_qa("t", "c", 2, "prose").user if ps.combined else ps.answer("q", "t", "x" * 30).user
     assert "at most " in a and "NOT_ENOUGH_INFORMATION" in a and "o hedging" in a
 
 
@@ -73,7 +82,9 @@ def test_difficulty_levels_are_cognitive_not_topical():
     assert set(levels) == {"Easy", "Medium", "Hard"}
     assert "RECALL" in levels["Easy"] and "CONNECT" in levels["Hard"]
     assert "limitations" not in levels["Hard"]  # the old wording invited outside knowledge
-    assert get_prompt_set("grounded").difficulty_instructions("math") == get_prompt_set("baseline").difficulty_instructions("math")
+    assert get_prompt_set("grounded").difficulty_instructions("math") == get_prompt_set(
+        "baseline"
+    ).difficulty_instructions("math")
 
 
 def test_fewshot_examples_use_another_domain():
@@ -91,15 +102,29 @@ def test_combined_sets_make_one_call_and_carry_answers():
 
 
 def test_combined_output_is_filtered_by_level_and_count():
-    questions = ["What is mitosis?", "How do chromosomes align before anaphase?", "Why does cytokinesis follow telophase?",
-                 "Which phase separates sister chromatids?", "What is the role of spindle fibres?", "When does the nuclear envelope reform?"]
-    quotes = ["alpha beta gamma delta epsilon zeta", "one two three four five six seven", "red orange yellow green blue indigo",
-              "north south east west up down forward", "spring summer autumn winter rainy dry", "iron copper silver gold zinc lead"]
+    questions = [
+        "What is mitosis?",
+        "How do chromosomes align before anaphase?",
+        "Why does cytokinesis follow telophase?",
+        "Which phase separates sister chromatids?",
+        "What is the role of spindle fibres?",
+        "When does the nuclear envelope reform?",
+    ]
+    quotes = [
+        "alpha beta gamma delta epsilon zeta",
+        "one two three four five six seven",
+        "red orange yellow green blue indigo",
+        "north south east west up down forward",
+        "spring summer autumn winter rainy dry",
+        "iron copper silver gold zinc lead",
+    ]
 
     class Fake(LLMClient):
         def _call_model(self, sys_prompt, user_prompt, answer_tokens=0):
-            qa = [{"question": questions[i], "source_quote": quotes[i], "answer": "A.", "difficulty": d}
-                  for i, d in enumerate(["easy", "Medium", "Hard", "Hard", "Impossible", "Easy"])]
+            qa = [
+                {"question": questions[i], "source_quote": quotes[i], "answer": "A.", "difficulty": d}
+                for i, d in enumerate(["easy", "Medium", "Hard", "Hard", "Impossible", "Easy"])
+            ]
             return {"qa_pairs": qa + ["junk"]}
 
     c = Fake("http://localhost:1/v1", prompts=get_prompt_set("combined"))

@@ -291,8 +291,19 @@ def test_reconcile_clean_state(tmp_path, db):
 
 def _run_script(drift, *extra):
     return subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "reconcile_chroma.py"), "--db", drift["db"].db_path, "--chroma-dir", drift["chroma_dir"], *extra],
-        capture_output=True, text=True, timeout=120, env={"ANONYMIZED_TELEMETRY": "False", "PATH": "/usr/bin:/bin"},
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "reconcile_chroma.py"),
+            "--db",
+            drift["db"].db_path,
+            "--chroma-dir",
+            drift["chroma_dir"],
+            *extra,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"ANONYMIZED_TELEMETRY": "False", "PATH": "/usr/bin:/bin"},
     )
 
 
@@ -312,7 +323,9 @@ def test_script_reports_then_fixes(drift):
 def test_script_exits_2_when_the_db_is_missing(tmp_path):
     r = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "reconcile_chroma.py"), "--db", str(tmp_path / "nope.db")],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
     assert r.returncode == 2 and "not found" in r.stderr
 
@@ -345,7 +358,16 @@ def test_embedding_indexing_can_be_switched_off(app_env, monkeypatch, flag, expe
 
 @pytest.mark.parametrize(
     "value, expected",
-    [("0", False), ("false", False), ("OFF", False), (" no ", False), ("1", True), ("yes", True), ("", True), (None, True)],
+    [
+        ("0", False),
+        ("false", False),
+        ("OFF", False),
+        (" no ", False),
+        ("1", True),
+        ("yes", True),
+        ("", True),
+        (None, True),
+    ],
 )
 def test_index_flag_parsing(app_env, monkeypatch, value, expected):
     if value is None:

@@ -18,13 +18,19 @@ not a line
 9BAD=1
 """
     assert parse_dotenv(text) == {
-        "QP_VERIFY_JUDGE": "d1", "LIQUID_API_KEY": "liquid_abc", "SINGLE": "quoted value",
-        "WITH_COMMENT": "value", "EMPTY": "",
+        "QP_VERIFY_JUDGE": "d1",
+        "LIQUID_API_KEY": "liquid_abc",
+        "SINGLE": "quoted value",
+        "WITH_COMMENT": "value",
+        "EMPTY": "",
     }
 
 
 def test_values_with_equals_signs_and_hashes_inside_quotes_are_kept():
-    assert parse_dotenv('URL=https://x.test/?a=b&c=d\nTOKEN="a # b"') == {"URL": "https://x.test/?a=b&c=d", "TOKEN": "a # b"}
+    assert parse_dotenv('URL=https://x.test/?a=b&c=d\nTOKEN="a # b"') == {
+        "URL": "https://x.test/?a=b&c=d",
+        "TOKEN": "a # b",
+    }
 
 
 @pytest.fixture

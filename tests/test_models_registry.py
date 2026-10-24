@@ -153,14 +153,17 @@ def test_enricher_game_loop_and_embedder_share_one_instance_of_each_model(fake_s
     bi, ce = fake_st
     monkeypatch.setattr(Enricher, "DB_PATH", str(tmp_path / "e.db"))
 
-    first = Enricher.EnrichmentManager()   # one "Generate" click
+    first = Enricher.EnrichmentManager()  # one "Generate" click
     second = Enricher.EnrichmentManager()  # another click
     indexer = Embedder.VectorIndexer(persist_directory=str(tmp_path / "chroma"), db_path=str(tmp_path / "e.db"))
     verifier = ChromaVerifier(persist_directory=str(tmp_path / "none"))
 
     seen_bi = {
-        id(first.validator.bi_encoder), id(second.validator.bi_encoder),
-        id(LogicEngine._get_bi_encoder()), id(indexer._get_model()), id(verifier._get_model()),
+        id(first.validator.bi_encoder),
+        id(second.validator.bi_encoder),
+        id(LogicEngine._get_bi_encoder()),
+        id(indexer._get_model()),
+        id(verifier._get_model()),
     }
     seen_ce = {id(first.validator.cross_encoder), id(second.validator.cross_encoder), id(LogicEngine._get_ce_model())}
 
@@ -263,7 +266,12 @@ def test_uploads_reuse_the_shared_converter(app_env, users, fake_docling):
     client = TestClient(app_env.app)
     for i in range(3):
         body = b"%PDF-1.7\n" + f"# Doc {i}\n\n{'unique words ' * 40}{i}".encode()
-        assert client.post("/api/files/ingest", headers=headers, files={"file": (f"{i}.pdf", io.BytesIO(body))}).status_code == 200
+        assert (
+            client.post(
+                "/api/files/ingest", headers=headers, files={"file": (f"{i}.pdf", io.BytesIO(body))}
+            ).status_code
+            == 200
+        )
     assert fake_docling.built == 1  # not one Docling pipeline per upload
 
 
@@ -277,7 +285,9 @@ def test_preload_loads_everything_and_skips_failures(fake_st, fake_docling):
     assert len(bi.instances) == 1 and fake_docling.built == 1 and ce.instances == []
 
 
-@pytest.mark.parametrize("value, expected", [("1", True), ("true", True), ("ON", True), ("0", False), ("", False), (None, False)])
+@pytest.mark.parametrize(
+    "value, expected", [("1", True), ("true", True), ("ON", True), ("0", False), ("", False), (None, False)]
+)
 def test_preload_flag(monkeypatch, value, expected):
     if value is None:
         monkeypatch.delenv("QP_PRELOAD", raising=False)

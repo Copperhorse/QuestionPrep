@@ -64,8 +64,7 @@ TEST_CASES += [
         "domain": "Self-Attention",
         "name": "4. Less detailed (vague but not wrong)",
         "user_answer": (
-            "Self-attention calculates weights for tokens using dot products and then "
-            "combines them to form the output."
+            "Self-attention calculates weights for tokens using dot products and then combines them to form the output."
         ),
         "expected": "Moderate score (4–6). Not wrong, but omits critical components (Q/K/V, softmax, scaling).",
     },
@@ -352,9 +351,7 @@ TEST_CASES += [
     {
         "domain": "Gradient Descent",
         "name": "26. Less detailed (vague but not wrong)",
-        "user_answer": (
-            "Gradient descent updates neural network weights using gradients to reduce loss over time."
-        ),
+        "user_answer": ("Gradient descent updates neural network weights using gradients to reduce loss over time."),
         "expected": "Moderate score (4–6). Not wrong, but omits critical components (backprop, learning rate, local minimum, batches).",
     },
     {

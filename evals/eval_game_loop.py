@@ -52,7 +52,9 @@ def main() -> None:
     for case in TEST_CASES:
         r = score_case(engine, case)
         nli = r.nli.verdict[:5] if r.nli else "-"
-        print(f"{case['name']:<48} {r.similarity:6.2f} {r.bi_score:6.2f} {r.lexical_score:6.2f} {r.length_ratio:6.2f}  {nli:<5} {r.grader}")
+        print(
+            f"{case['name']:<48} {r.similarity:6.2f} {r.bi_score:6.2f} {r.lexical_score:6.2f} {r.length_ratio:6.2f}  {nli:<5} {r.grader}"
+        )
         rows.append(
             {
                 "case": case["name"],

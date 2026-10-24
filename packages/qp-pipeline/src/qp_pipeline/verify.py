@@ -42,9 +42,27 @@ from rapidfuzz import fuzz
 logger = logging.getLogger("verify")
 
 _NUMBER_WORDS = {
-    "first": 1, "two": 2, "second": 2, "three": 3, "third": 3, "four": 4, "fourth": 4,
-    "five": 5, "fifth": 5, "six": 6, "sixth": 6, "seven": 7, "seventh": 7, "eight": 8, "eighth": 8,
-    "nine": 9, "ninth": 9, "ten": 10, "tenth": 10, "twelve": 12, "twelfth": 12,
+    "first": 1,
+    "two": 2,
+    "second": 2,
+    "three": 3,
+    "third": 3,
+    "four": 4,
+    "fourth": 4,
+    "five": 5,
+    "fifth": 5,
+    "six": 6,
+    "sixth": 6,
+    "seven": 7,
+    "seventh": 7,
+    "eight": 8,
+    "eighth": 8,
+    "nine": 9,
+    "ninth": 9,
+    "ten": 10,
+    "tenth": 10,
+    "twelve": 12,
+    "twelfth": 12,
 }
 # Words that talk about the source rather than about its content, plus LaTeX debris from PDF extraction.
 _META = frozenset(
@@ -151,7 +169,9 @@ def _numbers(text: str) -> Set[int]:
     return nums
 
 
-_SHORT_STOP = frozenset("the and for are was has had not but can its who how why did does you our out any all may per via too her him his she".split())
+_SHORT_STOP = frozenset(
+    "the and for are was has had not but can its who how why did does you our out any all may per via too her him his she".split()
+)
 
 
 def _tokens(text: str) -> Set[str]:
@@ -203,7 +223,11 @@ def check_addresses_question(question: str, answer: str) -> Tuple[bool, str]:
         return False, "Answer only restates the question"
     if _QUANTITY_Q.search(question):
         words = set(re.findall(r"[a-z]+", answer.lower()))
-        has_quantity = re.search(r"\d", answer) or words & _CARDINALS or re.search(r"(?<![A-Za-z])[b-hj-zB-HJ-Z](?![A-Za-z])", answer)
+        has_quantity = (
+            re.search(r"\d", answer)
+            or words & _CARDINALS
+            or re.search(r"(?<![A-Za-z])[b-hj-zB-HJ-Z](?![A-Za-z])", answer)
+        )
         if not has_quantity:
             return False, "Question asks for a number; the answer gives none"
     if _PURPOSE_Q.search(question) and not _PURPOSE_MARK.search(answer):
@@ -236,7 +260,11 @@ def verify(
     if similarity is not None and len(_content_words(answer)) >= cfg.min_words_for_similarity:
         sim = similarity(answer, span)
         if sim < cfg.min_quote_similarity:
-            return Verdict(False, f"Answer does not follow from the quote (similarity {sim:.2f} < {cfg.min_quote_similarity})", span)
+            return Verdict(
+                False,
+                f"Answer does not follow from the quote (similarity {sim:.2f} < {cfg.min_quote_similarity})",
+                span,
+            )
     return Verdict(True, "", span)
 
 
@@ -350,10 +378,12 @@ class D1Judge:
                 if r.status_code in (401, 403):
                     raise JudgeUnavailable(f"D1 rejected the API key (HTTP {r.status_code}); check LIQUID_API_KEY")
                 if r.status_code not in (408, 409, 425, 429) and r.status_code < 500:
-                    logger.warning(f"D1 could not judge one pair (HTTP {r.status_code}); keeping the deterministic verdict")
+                    logger.warning(
+                        f"D1 could not judge one pair (HTTP {r.status_code}); keeping the deterministic verdict"
+                    )
                     return None
                 last = f"HTTP {r.status_code}"
-            self._sleep(min(2 ** attempt, 30))
+            self._sleep(min(2**attempt, 30))
         raise JudgeUnavailable(f"D1 is not responding after {self.retries} attempts ({last})")
 
     def check(self, question: str, answer: str, source: str) -> Tuple[bool, str]:

@@ -44,9 +44,7 @@ class QAVectorStore:
             self.COLLECTION_NAME,
             metadata={"hnsw:space": "cosine"},
         )
-        logger.info(
-            f"QAVectorStore ready — {self._collection.count()} document(s) in collection"
-        )
+        logger.info(f"QAVectorStore ready — {self._collection.count()} document(s) in collection")
 
     def add_qa_pair(
         self,
@@ -117,9 +115,7 @@ class VectorIndexer:
         questions = db.get_questions_for_file(file_id)
 
         if not questions:
-            logger.warning(
-                f"No questions found for file {file_id[:8]} — nothing to index"
-            )
+            logger.warning(f"No questions found for file {file_id[:8]} — nothing to index")
             return 0
 
         indexed = 0
@@ -141,13 +137,9 @@ class VectorIndexer:
                 )
                 indexed += 1
             except Exception as e:
-                logger.error(
-                    f"Failed to index question {q.get('question_id', '?')}: {e}"
-                )
+                logger.error(f"Failed to index question {q.get('question_id', '?')}: {e}")
 
-        logger.info(
-            f"Indexed {indexed}/{len(questions)} question(s) for file {file_id[:8]}"
-        )
+        logger.info(f"Indexed {indexed}/{len(questions)} question(s) for file {file_id[:8]}")
         return indexed
 
     # ── B12: Deletion ───────────────────────────────────────────────────────
@@ -171,21 +163,15 @@ class VectorIndexer:
             ids_to_delete: List[str] = results.get("ids", [])
 
             if not ids_to_delete:
-                logger.info(
-                    f"No Chroma embeddings found for file {file_id[:8]} — nothing to delete"
-                )
+                logger.info(f"No Chroma embeddings found for file {file_id[:8]} — nothing to delete")
                 return 0
 
             self._store.delete_by_ids(ids_to_delete)
-            logger.info(
-                f"B12: Deleted {len(ids_to_delete)} Chroma embedding(s) for file {file_id[:8]}"
-            )
+            logger.info(f"B12: Deleted {len(ids_to_delete)} Chroma embedding(s) for file {file_id[:8]}")
             return len(ids_to_delete)
 
         except Exception as e:
-            logger.error(
-                f"B12: Failed to delete Chroma embeddings for {file_id[:8]}: {e}"
-            )
+            logger.error(f"B12: Failed to delete Chroma embeddings for {file_id[:8]}: {e}")
             raise  # re-raise so the caller can log the warning and continue
 
     # ── Semantic search ─────────────────────────────────────────────────────

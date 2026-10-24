@@ -92,9 +92,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 # ---------------- LLAMA SERVER CONFIG ----------------
 # Same command everywhere: `llama serve -m <model> ...`
 LLAMA_CMD = shlex.split(os.environ.get("LLAMA_CMD", "llama serve"))
-LLAMA_MODEL = Path(
-    os.environ.get("LLAMA_MODEL", "/home/copper/models/Sharp-MiniCPM5-2B-Q8_K_M.gguf")
-)
+LLAMA_MODEL = Path(os.environ.get("LLAMA_MODEL", "/home/copper/models/Sharp-MiniCPM5-2B-Q8_K_M.gguf"))
 LLAMA_HOST = os.environ.get("LLAMA_HOST", "localhost")
 LLAMA_PORT = int(os.environ.get("LLAMA_PORT", "8080"))
 LLAMA_HEALTH_URL = f"http://{LLAMA_HOST}:{LLAMA_PORT}/v1/models"
@@ -112,6 +110,7 @@ HEALTH_INTERVAL = 3  # seconds
 # ---------------- UPLOAD LIMITS ----------------
 MAX_UPLOAD_BYTES = int(float(os.environ.get("QP_MAX_UPLOAD_MB", "50")) * 1024 * 1024)
 UPLOAD_CHUNK_BYTES = 1024 * 1024
+
 
 # ---------------- VECTOR INDEX ----------------
 # Nothing on the web path reads Chroma yet (D4); indexing is kept for planned semantic
@@ -249,11 +248,7 @@ def get_tts() -> TextToSpeech:
 
 async def _prune_expired_sessions() -> int:
     now = time.time()
-    expired = [
-        sid
-        for sid, last in list(_session_last_active.items())
-        if now - last > SESSION_TTL_SECONDS
-    ]
+    expired = [sid for sid, last in list(_session_last_active.items()) if now - last > SESSION_TTL_SECONDS]
     for sid in expired:
         session = active_sessions.pop(sid, None)
         if session is not None:
@@ -432,9 +427,7 @@ limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-ALLOWED_ORIGINS = os.environ.get(
-    "ALLOWED_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000"
-).split(",")
+ALLOWED_ORIGINS = os.environ.get("ALLOWED_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000").split(",")
 
 app.add_middleware(
     CORSMiddleware,
@@ -489,8 +482,6 @@ class LoginRequest(BaseModel):
 
     email: str
     password: str
-
-
 
 
 class EvaluateRequest(BaseModel):
@@ -646,8 +637,7 @@ def _delete_file_everywhere(file_id: str, indexer=None) -> Optional[str]:
     except Exception as e:
         attempts = db.record_pending_deletion(file_id, str(e))
         logger.warning(
-            f"Chroma cleanup failed for {file_id[:8]} (attempt {attempts}); "
-            f"keeping DB rows for a retry: {e}"
+            f"Chroma cleanup failed for {file_id[:8]} (attempt {attempts}); keeping DB rows for a retry: {e}"
         )
         return str(e)
     if not db.delete_file(file_id) and db.get_file_name(file_id) is not None:
@@ -718,8 +708,7 @@ def run_ingestion_task(temp_path: Path, user_id: str, sha256: Optional[str] = No
         elif result.status == "duplicate":
             original = db.get_file_name(result.duplicate_of) or result.duplicate_of[:8]
             emit(
-                f"[WARNING] ingest: ■ {fname} not added — near-duplicate of "
-                f"your existing file {original}",
+                f"[WARNING] ingest: ■ {fname} not added — near-duplicate of your existing file {original}",
                 user_id,
             )
         else:
@@ -973,9 +962,7 @@ async def ingest_file(
                 },
                 status_code=409,
             )
-        return JSONResponse(
-            {"detail": "This file is already being processed."}, status_code=409
-        )
+        return JSONResponse({"detail": "This file is already being processed."}, status_code=409)
 
     _ingesting.add((current_user, sha256))
     background_tasks.add_task(run_ingestion_task, temp_path, current_user, sha256)
@@ -1000,8 +987,7 @@ def generate_questions(
     if existing:
         return {
             "message": (
-                f"File {req.file_id[:8]} already has {len(existing)} question(s). "
-                "Delete them first to re-enrich."
+                f"File {req.file_id[:8]} already has {len(existing)} question(s). Delete them first to re-enrich."
             ),
             "skipped": True,
         }
@@ -1057,8 +1043,7 @@ def delete_all_user_files(user_id: str, current_user: CurrentUser):
 
     if failed:
         return _partial_delete_response(
-            f"{len(failed)} file(s) could not be fully removed and were kept; "
-            "they will be retried automatically.",
+            f"{len(failed)} file(s) could not be fully removed and were kept; they will be retried automatically.",
             deleted,
             failed,
         )
@@ -1121,9 +1106,7 @@ async def start_interview(req: StartInterviewRequest, current_user: CurrentUser)
     first_question = await run_in_threadpool(session.start_interview)
 
     if not first_question:
-        raise HTTPException(
-            status_code=404, detail="No questions available. Enriched files required."
-        )
+        raise HTTPException(status_code=404, detail="No questions available. Enriched files required.")
 
     active_sessions[session_id] = session
     _session_last_active[session_id] = time.time()
@@ -1213,9 +1196,7 @@ async def end_session(session_id: str, current_user: CurrentUser):
             if not active_sessions and _stt is not None:
                 _stt = None
                 logger.info("Qwen3 ASR model unloaded — no active sessions.")
-                await broadcast(
-                    "[INFO] asr: ■ Qwen3 ASR model unloaded — no active sessions remain"
-                )
+                await broadcast("[INFO] asr: ■ Qwen3 ASR model unloaded — no active sessions remain")
 
     if session is not None:
         await broadcast(f"[INFO] sessions: ■ Session {session_id[:8]} ended", current_user)
@@ -1234,9 +1215,7 @@ async def analyze_speech(current_user: CurrentUser, audio: UploadFile = File(...
         loop = asyncio.get_running_loop()
         stt = await loop.run_in_executor(None, get_stt)
 
-        result = await loop.run_in_executor(
-            None, stt.transcribe_and_analyze, audio_bytes
-        )
+        result = await loop.run_in_executor(None, stt.transcribe_and_analyze, audio_bytes)
         words = len((result.get("transcript") or "").split())
         await broadcast(
             f"[INFO] asr: ✓ Transcribed {words} words — "
@@ -1272,9 +1251,7 @@ async def text_to_speech(req: TTSRequest, current_user: CurrentUser):
         wav_bytes = await loop.run_in_executor(None, tts.generate_wav_bytes, req.text)
 
         audio_data = wav_bytes.read()
-        await broadcast(
-            f"[INFO] tts: ✓ Generated {len(audio_data) // 1024} KB of audio", current_user
-        )
+        await broadcast(f"[INFO] tts: ✓ Generated {len(audio_data) // 1024} KB of audio", current_user)
         return PlainResponse(content=audio_data, media_type="audio/wav")
     except Exception as e:
         logger.exception(f"TTS failed: {e}")

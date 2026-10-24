@@ -72,9 +72,7 @@ def verify_token(token: str, secret: bytes) -> Optional[str]:
         if header.get("alg") != "HS256":  # never trust the token's own alg claim
             return None
 
-        expected = hmac.new(
-            secret, f"{head_b64}.{payload_b64}".encode("ascii"), hashlib.sha256
-        ).digest()
+        expected = hmac.new(secret, f"{head_b64}.{payload_b64}".encode("ascii"), hashlib.sha256).digest()
         if not hmac.compare_digest(expected, _b64d(sig_b64)):
             return None
 

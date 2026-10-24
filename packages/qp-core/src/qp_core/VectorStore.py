@@ -40,9 +40,7 @@ class QAVectorStore:
 
         # 2. Get/Create Collection with Cosine Similarity
         # (Default is L2, but Cosine is usually better for text semantic search)
-        self.collection = self.client.get_or_create_collection(
-            name=COLLECTION_NAME, metadata={"hnsw:space": "cosine"}
-        )
+        self.collection = self.client.get_or_create_collection(name=COLLECTION_NAME, metadata={"hnsw:space": "cosine"})
 
         # 3. Model Management (Avoid double loading)
         if embedding_model:

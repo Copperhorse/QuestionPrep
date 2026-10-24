@@ -98,14 +98,8 @@ class PromptSet:
             "Hard": "analytical / critical — ask about limitations, trade-offs, or comparisons",
         }
 
-    def questions(
-        self, chunk_content: str, context: str, difficulty: str, instruction: str, per_diff: int
-    ) -> Prompt:
-        system = (
-            "You are an Expert Technical Interviewer. "
-            f"{self.reasoning_hint}"
-            "Output ONLY valid JSON."
-        )
+    def questions(self, chunk_content: str, context: str, difficulty: str, instruction: str, per_diff: int) -> Prompt:
+        system = f"You are an Expert Technical Interviewer. {self.reasoning_hint}Output ONLY valid JSON."
         user = f"""
 ### BACKGROUND CONTEXT (for understanding only — DO NOT use this for questions):
 {context}
@@ -219,10 +213,10 @@ class GroundedPrompts(NoHintPrompts):
             return super().difficulty_instructions(content_type)
         return dict(_GROUNDED_DIFFICULTY)
 
-    def questions(
-        self, chunk_content: str, context: str, difficulty: str, instruction: str, per_diff: int
-    ) -> Prompt:
-        system = "You are an expert interviewer who writes precise questions from a source text. Output ONLY valid JSON."
+    def questions(self, chunk_content: str, context: str, difficulty: str, instruction: str, per_diff: int) -> Prompt:
+        system = (
+            "You are an expert interviewer who writes precise questions from a source text. Output ONLY valid JSON."
+        )
         user = f"""\
 ### BACKGROUND CONTEXT (orientation only, never a source for questions):
 {context}
@@ -362,8 +356,8 @@ _BLOOM_DIFFICULTY = {
     "Easy": "REMEMBER — a single fact, definition, name or number that the chunk states outright",
     "Medium": "UNDERSTAND — explain how or why something works, exactly as the chunk explains it "
     "(one mechanism or one cause)",
-    "Hard": "APPLY / ANALYZE — a short situation or a comparison (\"what would happen if…\", \"how does X "
-    "differ from Y\", \"which of these applies when…\") whose answer combines two or more facts the chunk "
+    "Hard": 'APPLY / ANALYZE — a short situation or a comparison ("what would happen if…", "how does X '
+    'differ from Y", "which of these applies when…") whose answer combines two or more facts the chunk '
     "states; everything needed must still be in the chunk",
 }
 

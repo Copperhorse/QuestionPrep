@@ -31,9 +31,7 @@ class CSVManager:
         if not self.logger.handlers:
             handler = logging.StreamHandler()
             handler.setLevel(log_level)
-            formatter = logging.Formatter(
-                "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-            )
+            formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
             handler.setFormatter(formatter)
             self.logger.addHandler(handler)
 
@@ -154,9 +152,7 @@ class CSVManager:
                     "content_type": meta.get("content_type", ""),
                     "estimated_tokens": chunk.get("estimated_tokens", 0),
                     "prev_chunk_id": chunk_ids[idx - 1] if idx > 0 else "",
-                    "next_chunk_id": chunk_ids[idx + 1]
-                    if idx < len(chunk_ids) - 1
-                    else "",
+                    "next_chunk_id": chunk_ids[idx + 1] if idx < len(chunk_ids) - 1 else "",
                     "created_at": datetime.now().isoformat(),
                     "quality_score": evaluation.get("quality_score", ""),
                     "eval_content_type": evaluation.get("content_type", ""),
@@ -183,9 +179,7 @@ class CSVManager:
             self.logger.error(f"Error saving chunks: {str(e)}")
             return False
 
-    def load_existing_simhashes(
-        self, csv_filename: str = "files.csv"
-    ) -> List[Tuple[str, str]]:
+    def load_existing_simhashes(self, csv_filename: str = "files.csv") -> List[Tuple[str, str]]:
         """
         Load existing file_id and simhash pairs from CSV.
         Useful for initializing SimHashHandler index.
@@ -310,9 +304,7 @@ if __name__ == "__main__":
     chunk_ids = ["chunk-uuid-1", "chunk-uuid-2"]
 
     # Save chunks
-    success = manager.save_chunks(
-        file_id="uuid-123", chunk_ids=chunk_ids, chunks=chunks
-    )
+    success = manager.save_chunks(file_id="uuid-123", chunk_ids=chunk_ids, chunks=chunks)
     print(f"Chunks saved: {success}")
 
     # Load existing simhashes

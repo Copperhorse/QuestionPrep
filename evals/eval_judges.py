@@ -32,7 +32,15 @@ OUT = HERE / "results" / "judges"
 os.environ.setdefault("TQDM_DISABLE", "1")
 
 HHEM_REVISION = "8e4a2e6e96c708cc76c2344f7e4757df2515292c"  # vectara/hallucination_evaluation_model, reviewed
-MODELS = ["hhem", "minicheck-roberta-large", "minicheck-deberta-v3-large", "minicheck-flan-t5-large", "qa-squad2", "nli-xsmall", "d1"]
+MODELS = [
+    "hhem",
+    "minicheck-roberta-large",
+    "minicheck-deberta-v3-large",
+    "minicheck-flan-t5-large",
+    "qa-squad2",
+    "nli-xsmall",
+    "d1",
+]
 MAX_FALSE_REJECT = 0.03
 
 
@@ -149,11 +157,28 @@ def cmd_score(args):
         both = score_d1(premises, [p["question"] for p in pairs], [p["answer"] for p in pairs])
         both["min"] = [min(a, b) for a, b in zip(both["supported"], both["answers_question"])]
         secs = time.time() - started
-        for name, scores in (("d1-supported", both["supported"]), ("d1-answers", both["answers_question"]), ("d1-min", both["min"])):
+        for name, scores in (
+            ("d1-supported", both["supported"]),
+            ("d1-answers", both["answers_question"]),
+            ("d1-min", both["min"]),
+        ):
             path = OUT / f"{name}__answer__{args.premise}.json"
-            path.write_text(json.dumps({"model": name, "hypothesis": "answer", "premise": args.premise, "seconds": round(secs, 1),
-                                        "pairs": len(pairs), "scores": {p["id"]: s for p, s in zip(pairs, scores)}}, indent=1))
-        print(f"d1 ({args.premise}): {len(pairs)} pairs x 2 questions in {secs:.0f}s ({secs / len(pairs):.2f}s each) -> d1-supported / d1-answers / d1-min")
+            path.write_text(
+                json.dumps(
+                    {
+                        "model": name,
+                        "hypothesis": "answer",
+                        "premise": args.premise,
+                        "seconds": round(secs, 1),
+                        "pairs": len(pairs),
+                        "scores": {p["id"]: s for p, s in zip(pairs, scores)},
+                    },
+                    indent=1,
+                )
+            )
+        print(
+            f"d1 ({args.premise}): {len(pairs)} pairs x 2 questions in {secs:.0f}s ({secs / len(pairs):.2f}s each) -> d1-supported / d1-answers / d1-min"
+        )
         return
     if args.model == "qa-squad2":
         scores = score_qa_span(premises, [p["question"] for p in pairs], [p["answer"] for p in pairs])
@@ -165,9 +190,22 @@ def cmd_score(args):
         scores = score_minicheck(args.model.removeprefix("minicheck-"), premises, claims)
     secs = time.time() - started
     path = OUT / f"{args.model}__{args.hypothesis}__{args.premise}.json"
-    path.write_text(json.dumps({"model": args.model, "hypothesis": args.hypothesis, "premise": args.premise, "seconds": round(secs, 1),
-                                "pairs": len(pairs), "scores": {p["id"]: s for p, s in zip(pairs, scores)}}, indent=1))
-    print(f"{args.model} ({args.hypothesis}, premise={args.premise}): {len(pairs)} pairs in {secs:.1f}s ({secs / len(pairs):.2f}s each) -> {path}")
+    path.write_text(
+        json.dumps(
+            {
+                "model": args.model,
+                "hypothesis": args.hypothesis,
+                "premise": args.premise,
+                "seconds": round(secs, 1),
+                "pairs": len(pairs),
+                "scores": {p["id"]: s for p, s in zip(pairs, scores)},
+            },
+            indent=1,
+        )
+    )
+    print(
+        f"{args.model} ({args.hypothesis}, premise={args.premise}): {len(pairs)} pairs in {secs:.1f}s ({secs / len(pairs):.2f}s each) -> {path}"
+    )
 
 
 # ------------------------------------------------------------------------------ report
@@ -194,9 +232,13 @@ def cmd_report(_args):
     real_bad = [p for p in pairs if p["label"] == "bad" and not p.get("synthetic")]
     syn_bad = [p for p in pairs if p.get("synthetic")]
     print(f"gold set (borderline excluded): {len(good)} good, {len(real_bad)} real bad, {len(syn_bad)} synthetic bad")
-    print(f"deterministic verifier alone: rejects {sum(not det_ok[p['id']] for p in good)}/{len(good)} good; "
-          f"accepts {sum(det_ok[p['id']] for p in real_bad)}/{len(real_bad)} real bad, {sum(det_ok[p['id']] for p in syn_bad)}/{len(syn_bad)} synthetic bad\n")
-    files = sorted(f for f in OUT.glob("*__*.json") if not f.name.startswith("llm__"))  # llm__ files hold LLM-judge verdicts
+    print(
+        f"deterministic verifier alone: rejects {sum(not det_ok[p['id']] for p in good)}/{len(good)} good; "
+        f"accepts {sum(det_ok[p['id']] for p in real_bad)}/{len(real_bad)} real bad, {sum(det_ok[p['id']] for p in syn_bad)}/{len(syn_bad)} synthetic bad\n"
+    )
+    files = sorted(
+        f for f in OUT.glob("*__*.json") if not f.name.startswith("llm__")
+    )  # llm__ files hold LLM-judge verdicts
     if not files:
         sys.exit("no score files: run `eval_judges.py score --model ...` first")
     for f in files:
@@ -206,21 +248,31 @@ def cmd_report(_args):
         thr = gs[int(MAX_FALSE_REJECT * len(gs))]  # at most 3% of good pairs fall below it
         acc = lambda ps: sum(s[p["id"]] >= thr for p in ps)
         both = lambda ps: sum(s[p["id"]] >= thr and det_ok[p["id"]] for p in ps)
-        print(f"=== {data['model']}  hypothesis={data['hypothesis']}  premise={data.get('premise', 'quote')}  ({data['seconds'] / data['pairs']:.2f} s/pair)")
-        print(f"  AUROC good vs real bad {auroc([s[p['id']] for p in good], [s[p['id']] for p in real_bad]):.3f}   "
-              f"good vs synthetic bad {auroc([s[p['id']] for p in good], [s[p['id']] for p in syn_bad]):.3f}")
+        print(
+            f"=== {data['model']}  hypothesis={data['hypothesis']}  premise={data.get('premise', 'quote')}  ({data['seconds'] / data['pairs']:.2f} s/pair)"
+        )
+        print(
+            f"  AUROC good vs real bad {auroc([s[p['id']] for p in good], [s[p['id']] for p in real_bad]):.3f}   "
+            f"good vs synthetic bad {auroc([s[p['id']] for p in good], [s[p['id']] for p in syn_bad]):.3f}"
+        )
         print(f"  threshold {thr:.3f} (keeps {len(gs) - int(MAX_FALSE_REJECT * len(gs))}/{len(gs)} good)")
-        print(f"  bad accepted   real {acc(real_bad)}/{len(real_bad)}   synthetic {acc(syn_bad)}/{len(syn_bad)}"
-              f"   | with deterministic layers too: real {both(real_bad)}/{len(real_bad)}, synthetic {both(syn_bad)}/{len(syn_bad)}")
+        print(
+            f"  bad accepted   real {acc(real_bad)}/{len(real_bad)}   synthetic {acc(syn_bad)}/{len(syn_bad)}"
+            f"   | with deterministic layers too: real {both(real_bad)}/{len(real_bad)}, synthetic {both(syn_bad)}/{len(syn_bad)}"
+        )
         by_kind = defaultdict(lambda: [0, 0, 0])
         for p in real_bad + syn_bad:
             k = by_kind[p["kind"]]
             k[1] += 1
             k[0] += s[p["id"]] >= thr
             k[2] += s[p["id"]] >= thr and det_ok[p["id"]]
-        print("  by kind (classifier alone / plus deterministic):",
-              {k: f"{a}/{t} , {b}/{t}" for k, (a, t, b) in sorted(by_kind.items())})
-        print(f"  good kept by classifier + deterministic: {sum(s[p['id']] >= thr and det_ok[p['id']] for p in good)}/{len(good)}\n")
+        print(
+            "  by kind (classifier alone / plus deterministic):",
+            {k: f"{a}/{t} , {b}/{t}" for k, (a, t, b) in sorted(by_kind.items())},
+        )
+        print(
+            f"  good kept by classifier + deterministic: {sum(s[p['id']] >= thr and det_ok[p['id']] for p in good)}/{len(good)}\n"
+        )
 
 
 def cmd_d1_check(_args):
@@ -236,12 +288,17 @@ def cmd_d1_check(_args):
     judge = _d1_judge()
     base = sqlite3.connect(str(OUT.parent / "enrichment" / "base.db"))
     chunk = {i: c for i, c in base.execute("SELECT chunk_index, content FROM chunks")}
-    weak = {"What modification is made to the self-attention sub-layer in the decoder to prevent positions from attending to subsequent positions?",
-            "What are the positional encodings used in this model?", "What are the positional encodings composed of?"}
+    weak = {
+        "What modification is made to the self-attention sub-layer in the decoder to prevent positions from attending to subsequent positions?",
+        "What are the positional encodings used in this model?",
+        "What are the positional encodings composed of?",
+    }
     items = []
     for model in ("lfm2.5-2.6b", "sharp-minicpm5"):
         con = sqlite3.connect(str(OUT.parent / "enrichment" / f"s5__{model}__fewshot__b0.db"))
-        for ci, q, a in con.execute("SELECT c.chunk_index, q.question_text, q.answer_text FROM chunk_questions q JOIN chunks c ON c.chunk_id = q.chunk_id"):
+        for ci, q, a in con.execute(
+            "SELECT c.chunk_index, q.question_text, q.answer_text FROM chunk_questions q JOIN chunks c ON c.chunk_id = q.chunk_id"
+        ):
             items.append((model, chunk[ci], q, a, model == "lfm2.5-2.6b" and q in weak))
     cases = [(c, REFERENCES[c["domain"]], f"Explain {c['domain']}.") for c in TEST_CASES]
     with ThreadPoolExecutor(4) as pool:
@@ -251,17 +308,23 @@ def cmd_d1_check(_args):
     print(f"s5 generation runs: {len(items)} accepted pairs, threshold {D1_MIN_THRESHOLD}")
     for (m, _, q, a, w), r, mn in sorted(zip(items, res, mins), key=lambda x: x[2]):
         if mn < D1_MIN_THRESHOLD or w:
-            print(f"  {'wrong/weak' if w else 'fine':10} min {mn:.3f} (supported {r['supported']:.3f}, answers {r['answers_question']:.3f}) {m[:4]}: {q[:55]} -> {a[:40]}")
+            print(
+                f"  {'wrong/weak' if w else 'fine':10} min {mn:.3f} (supported {r['supported']:.3f}, answers {r['answers_question']:.3f}) {m[:4]}: {q[:55]} -> {a[:40]}"
+            )
     fine = [mn for it, mn in zip(items, mins) if not it[4]]
-    print(f"  fine pairs kept {sum(m >= D1_MIN_THRESHOLD for m in fine)}/{len(fine)}; "
-          f"wrong/weak removed {sum(mn < D1_MIN_THRESHOLD for it, mn in zip(items, mins) if it[4])}/{sum(it[4] for it in items)}")
+    print(
+        f"  fine pairs kept {sum(m >= D1_MIN_THRESHOLD for m in fine)}/{len(fine)}; "
+        f"wrong/weak removed {sum(mn < D1_MIN_THRESHOLD for it, mn in zip(items, mins) if it[4])}/{sum(it[4] for it in items)}"
+    )
     print("\n34 game-loop cases (reference paragraph as the source), by kind:")
     by = {}
     for (c, _, _), r in zip(cases, res2):
         by.setdefault(c["kind"], []).append(r)
     for k, v in sorted(by.items()):
-        print(f"  {k:15} n={len(v)}  supported {st.mean(x['supported'] for x in v):.2f}  answers {st.mean(x['answers_question'] for x in v):.2f}"
-              f"  accepted {sum(min(x.values()) >= D1_MIN_THRESHOLD for x in v)}/{len(v)}")
+        print(
+            f"  {k:15} n={len(v)}  supported {st.mean(x['supported'] for x in v):.2f}  answers {st.mean(x['answers_question'] for x in v):.2f}"
+            f"  accepted {sum(min(x.values()) >= D1_MIN_THRESHOLD for x in v)}/{len(v)}"
+        )
 
 
 def main():
@@ -270,8 +333,12 @@ def main():
     sc = sub.add_parser("score")
     sc.add_argument("--model", choices=MODELS, required=True)
     sc.add_argument("--hypothesis", choices=["answer", "qa"], default="answer")
-    sc.add_argument("--premise", choices=["quote", "chunk"], default="chunk",
-                    help="text the answer must be supported by: the snapped quote or the whole chunk")
+    sc.add_argument(
+        "--premise",
+        choices=["quote", "chunk"],
+        default="chunk",
+        help="text the answer must be supported by: the snapped quote or the whole chunk",
+    )
     sub.add_parser("report")
     sub.add_parser("d1-check", help="D1 on the s5 generation pairs and the game-loop cases (needs LIQUID_API_KEY)")
     args = ap.parse_args()

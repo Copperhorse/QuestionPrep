@@ -56,7 +56,10 @@ def test_grounded_answer_passes():
 
 @pytest.mark.parametrize("answer", ["The encoder has N = 12 identical layers.", "Each layer has four sub-layers."])
 def test_changed_number_is_rejected(answer):
-    v = ok("How many layers are in the encoder stack?" if "12" in answer else "How many sub-layers does each layer have?", answer)
+    v = ok(
+        "How many layers are in the encoder stack?" if "12" in answer else "How many sub-layers does each layer have?",
+        answer,
+    )
     assert not v.ok and "number" in v.reason
 
 
@@ -66,8 +69,10 @@ def test_number_words_and_ordinals_match_the_same_number():
 
 
 def test_invented_sentence_is_rejected():
-    v = ok("What is the encoder made of?",
-           "The encoder is a stack of identical layers. Training it requires specialised accelerator hardware and weeks of compute.")
+    v = ok(
+        "What is the encoder made of?",
+        "The encoder is a stack of identical layers. Training it requires specialised accelerator hardware and weeks of compute.",
+    )
     assert not v.ok and "sentence" in v.reason
 
 
@@ -78,8 +83,10 @@ def test_swapped_technical_term_is_rejected_only_with_the_rarity_helper():
 
 
 def test_meta_commentary_and_latex_debris_do_not_count_as_new_words():
-    v = ok("How many identical layers are in the encoder?",
-           "The encoder has N = 6 identical layers. This is explicitly stated in the source text \\sqrt .")
+    v = ok(
+        "How many identical layers are in the encoder?",
+        "The encoder has N = 6 identical layers. This is explicitly stated in the source text \\sqrt .",
+    )
     assert v.ok
 
 
@@ -98,15 +105,24 @@ def test_answer_that_repeats_the_question_is_rejected():
 
 def test_how_many_needs_a_quantity():
     assert not ok("How many sub-layers does each layer have?", "Each layer has a sub-layer and a mechanism.").ok
-    assert ok("How many times are the values projected?", "h times.", quote=QUOTE).reason != "Question asks for a number; the answer gives none"
+    assert (
+        ok("How many times are the values projected?", "h times.", quote=QUOTE).reason
+        != "Question asks for a number; the answer gives none"
+    )
 
 
 def test_why_and_purpose_questions_need_a_reason():
-    v = ok("What is the purpose of the residual connections?", "The residual connections are used in the model.",
-           quote="To facilitate these residual connections, all sub-layers produce outputs of dimension d model = 512 .")
+    v = ok(
+        "What is the purpose of the residual connections?",
+        "The residual connections are used in the model.",
+        quote="To facilitate these residual connections, all sub-layers produce outputs of dimension d model = 512 .",
+    )
     assert not v.ok and "reason or purpose" in v.reason
-    assert ok("What is the purpose of the residual connections?", "To make all sub-layers produce outputs of dimension 512.",
-              quote="To facilitate these residual connections, all sub-layers produce outputs of dimension d model = 512 .").ok
+    assert ok(
+        "What is the purpose of the residual connections?",
+        "To make all sub-layers produce outputs of dimension 512.",
+        quote="To facilitate these residual connections, all sub-layers produce outputs of dimension d model = 512 .",
+    ).ok
 
 
 def test_off_topic_answer_is_rejected_by_the_similarity_helper():
@@ -134,7 +150,9 @@ def _run(db, *, verifier=None, validator=None, judge=False):
     fid = seed_file(db, questions=())
     with StubLLM() as stub:
         llm = LLMClient(stub.url, timeout=5, max_retries=0)
-        mgr = EnrichmentManager(db_path=db.db_path, llm=llm, validator=validator or Verdicts(), verifier=verifier, judge=judge)
+        mgr = EnrichmentManager(
+            db_path=db.db_path, llm=llm, validator=validator or Verdicts(), verifier=verifier, judge=judge
+        )
         mgr.enrich_single_file(fid)
     return fid
 
@@ -176,11 +194,17 @@ def test_the_validator_is_built_only_when_something_needs_it(db, monkeypatch):
 
 
 def _d1_response(supported, answers):
-    return httpx.Response(200, json={
-        "model": "d1:free",
-        "answers": {"supported": {"type": "noul", "noul": supported}, "answers_question": {"type": "noul", "noul": answers}},
-        "usage": {"input_tokens": 100, "output_tokens": 0},
-    })
+    return httpx.Response(
+        200,
+        json={
+            "model": "d1:free",
+            "answers": {
+                "supported": {"type": "noul", "noul": supported},
+                "answers_question": {"type": "noul", "noul": answers},
+            },
+            "usage": {"input_tokens": 100, "output_tokens": 0},
+        },
+    )
 
 
 def _judge(handler, **kw):
@@ -276,7 +300,9 @@ def test_the_judge_is_off_unless_asked_for(env):
 def test_judge_from_env_builds_d1_and_checks_its_settings():
     j = verify.judge_from_env({"QP_VERIFY_JUDGE": "D1", "LIQUID_API_KEY": "k", "QP_D1_THRESHOLD": "0.9"})
     assert isinstance(j, verify.D1Judge) and j.threshold == 0.9
-    assert verify.judge_from_env({"QP_VERIFY_JUDGE": "d1", "LIQUID_API_KEY": "k"}).threshold == verify.D1_DEFAULT_THRESHOLD
+    assert (
+        verify.judge_from_env({"QP_VERIFY_JUDGE": "d1", "LIQUID_API_KEY": "k"}).threshold == verify.D1_DEFAULT_THRESHOLD
+    )
     with pytest.raises(ValueError, match="LIQUID_API_KEY"):
         verify.judge_from_env({"QP_VERIFY_JUDGE": "d1"})
     with pytest.raises(ValueError, match="unknown QP_VERIFY_JUDGE"):
@@ -300,8 +326,10 @@ def test_a_judge_veto_moves_the_pair_to_the_rejections(db):
     judge = FakeJudge((False, "D1 judge: answer does not give what the question asks (p=0.04)"))
     fid = _run(db, verifier=Verdicts(), judge=judge)
     assert db.get_questions_for_file(fid) == []
-    assert [r["reason"] for r in db.get_rejections_for_file(fid)] == ["D1 judge: answer does not give what the question asks (p=0.04)"]
-    (question, answer, source), = judge.calls[0]
+    assert [r["reason"] for r in db.get_rejections_for_file(fid)] == [
+        "D1 judge: answer does not give what the question asks (p=0.04)"
+    ]
+    ((question, answer, source),) = judge.calls[0]
     assert question and answer and "Mitosis" in source  # the chunk text is what is sent
 
 
@@ -319,16 +347,25 @@ def test_the_judge_only_sees_pairs_that_passed_the_verifier(db):
 def test_no_judge_means_no_calls_even_with_one_in_the_environment(db, monkeypatch):
     monkeypatch.setenv("QP_VERIFY_JUDGE", "d1")
     monkeypatch.setenv("LIQUID_API_KEY", "k")
-    mgr = EnrichmentManager(db_path=db.db_path, llm=LLMClient("http://localhost:1/v1"), validator=Verdicts(), judge=False)
+    mgr = EnrichmentManager(
+        db_path=db.db_path, llm=LLMClient("http://localhost:1/v1"), validator=Verdicts(), judge=False
+    )
     assert mgr.judge is None
-    assert isinstance(EnrichmentManager(db_path=db.db_path, llm=LLMClient("http://localhost:1/v1"), validator=Verdicts()).judge, verify.D1Judge)
+    assert isinstance(
+        EnrichmentManager(db_path=db.db_path, llm=LLMClient("http://localhost:1/v1"), validator=Verdicts()).judge,
+        verify.D1Judge,
+    )
 
 
 def test_a_judge_outage_aborts_the_file_and_leaves_it_pending(db):
     fid = seed_file(db, questions=())
     with StubLLM() as stub:
-        mgr = EnrichmentManager(db_path=db.db_path, llm=LLMClient(stub.url, timeout=5, max_retries=0), validator=Verdicts(),
-                                judge=FakeJudge(raises=verify.JudgeUnavailable("D1 is not responding")))
+        mgr = EnrichmentManager(
+            db_path=db.db_path,
+            llm=LLMClient(stub.url, timeout=5, max_retries=0),
+            validator=Verdicts(),
+            judge=FakeJudge(raises=verify.JudgeUnavailable("D1 is not responding")),
+        )
         with pytest.raises(LLMUnavailable, match="D1 is not responding"):
             mgr.enrich_single_file(fid)
     assert db.get_rejections_for_file(fid) == [] and db.get_questions_for_file(fid) == []

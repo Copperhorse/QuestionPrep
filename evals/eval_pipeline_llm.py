@@ -487,9 +487,7 @@ Respond with ONLY this JSON format (absolutely no text before or after):
                 score = int(score)
                 score = max(0, min(10, score))
             except (ValueError, TypeError):
-                logger.warning(
-                    f"LLM returned non-integer score: {score!r} — defaulting to 0"
-                )
+                logger.warning(f"LLM returned non-integer score: {score!r} — defaulting to 0")
                 score = 0
 
             return {"score": score, "reason": reason, "raw": content}
@@ -535,11 +533,7 @@ def run_pipeline():
         print(f"\n{'─' * 90}")
         print(f"[{i}/{len(TEST_CASES)}] {case['name']}  |  Domain: {case['domain']}")
         print(f"Expected: {case['expected']}")
-        preview = (
-            case["user_answer"][:160] + "…"
-            if len(case["user_answer"]) > 160
-            else case["user_answer"]
-        )
+        preview = case["user_answer"][:160] + "…" if len(case["user_answer"]) > 160 else case["user_answer"]
         print(f"User: {preview}")
 
         t0 = time.perf_counter()
@@ -572,9 +566,7 @@ def run_pipeline():
     print("-" * 90)
     for r in results:
         expected_short = r["expected"].split(".")[0]
-        print(
-            f"{r['case']:<45} {r['llm_score']:>5}/10 {expected_short:>25} {r['latency_sec']:>7.2f}s"
-        )
+        print(f"{r['case']:<45} {r['llm_score']:>5}/10 {expected_short:>25} {r['latency_sec']:>7.2f}s")
 
     avg_time = total_time / len(results) if results else 0
     print(f"\nTotal time: {total_time:.1f}s  |  Avg per case: {avg_time:.2f}s")

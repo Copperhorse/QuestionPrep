@@ -26,9 +26,7 @@ class PDFDocumentConverter:
         if not self.logger.handlers:
             handler = logging.StreamHandler()
             handler.setLevel(log_level)
-            formatter = logging.Formatter(
-                "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-            )
+            formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
             handler.setFormatter(formatter)
             self.logger.addHandler(handler)
 
@@ -44,9 +42,7 @@ class PDFDocumentConverter:
         )
 
         self.converter = DocumentConverter(
-            format_options={
-                InputFormat.PDF: PdfFormatOption(pipeline_options=self.pipeline_options)
-            }
+            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=self.pipeline_options)}
         )
         self.logger.info("DocumentConverter initialized successfully")
 

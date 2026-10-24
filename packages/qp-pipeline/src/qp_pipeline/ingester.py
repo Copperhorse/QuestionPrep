@@ -145,11 +145,7 @@ def batch_process(db_path=None):
     simhash_handler = SimHashHandler(k=3)
     db_manager = DBManager(db_path=str(db_path))
 
-    existing = (
-        db_manager.get_all_simhashes()
-        if hasattr(db_manager, "get_all_simhashes")
-        else {}
-    )
+    existing = db_manager.get_all_simhashes() if hasattr(db_manager, "get_all_simhashes") else {}
     simhash_handler.load_index_from_data(existing)
 
     success_count = 0
@@ -173,9 +169,7 @@ def batch_process(db_path=None):
         else:
             print(f"⚠️ Failed: {result.message}")
 
-    print(
-        f"\n{'=' * 30}\nBATCH COMPLETE\nSuccess: {success_count}/{len(files)}\n{'=' * 30}"
-    )
+    print(f"\n{'=' * 30}\nBATCH COMPLETE\nSuccess: {success_count}/{len(files)}\n{'=' * 30}")
 
 
 if __name__ == "__main__":

@@ -71,7 +71,10 @@ def test_timeout_comes_from_the_environment():
     # second LLMUnavailable class and break every other test in this module.
     out = subprocess.run(
         [sys.executable, "-c", "from qp_pipeline import Enricher; print(Enricher.LLM_TIMEOUT_S)"],
-        capture_output=True, text=True, timeout=120, env={**os.environ, "LLM_TIMEOUT_S": "33"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "LLM_TIMEOUT_S": "33"},
     )
     assert out.stdout.strip().splitlines()[-1] == "33.0", out.stderr[-500:]
 

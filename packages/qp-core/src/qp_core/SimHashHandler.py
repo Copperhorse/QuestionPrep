@@ -30,9 +30,7 @@ class SimHashHandler:
         if not self.logger.handlers:
             handler = logging.StreamHandler()
             handler.setLevel(log_level)
-            formatter = logging.Formatter(
-                "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-            )
+            formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
             handler.setFormatter(formatter)
             self.logger.addHandler(handler)
 
@@ -70,9 +68,7 @@ class SimHashHandler:
             simhash_value = int(simhash_hex, 16)
             simhash_obj = Simhash(value=simhash_value)
             self.simhash_index.add(file_id, simhash_obj)
-            self.logger.debug(
-                f"Added simhash {simhash_hex} to index for file {file_id}"
-            )
+            self.logger.debug(f"Added simhash {simhash_hex} to index for file {file_id}")
         except Exception as e:
             self.logger.error(f"Error adding to index: {str(e)}")
             raise
@@ -119,9 +115,7 @@ class SimHashHandler:
             is_duplicate = len(duplicate_file_ids) > 0
 
             if is_duplicate:
-                self.logger.info(
-                    f"Duplicate detected: {len(duplicate_file_ids)} similar file(s)"
-                )
+                self.logger.info(f"Duplicate detected: {len(duplicate_file_ids)} similar file(s)")
 
             return {
                 "is_duplicate": is_duplicate,

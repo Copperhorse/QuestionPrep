@@ -54,15 +54,20 @@ MODELS = {
 CORE_CHUNKS = [6, 9, 12, 15, 21]
 SMOKE_CHUNKS = [9, 12]
 
-META_REF = re.compile(r"\b(the|this)\s+(passage|text|chunk|section|excerpt|document|source|author|authors)\b|according to", re.I)
+META_REF = re.compile(
+    r"\b(the|this)\s+(passage|text|chunk|section|excerpt|document|source|author|authors)\b|according to", re.I
+)
 HEDGE = re.compile(r"\b(likely|possibly|perhaps|may|might|could|probably)\b", re.I)
 
 
 # Rough Bloom level of a question from its wording alone. No LLM involved, so it is free and
 # repeatable, but noisy: use it to compare prompt sets, not to grade single questions.
 BLOOM_LEVELS = ("Remember", "Understand", "Apply/Analyze")
-_ANALYZE = re.compile(r"\b(compare[sd]?|contrast|differ\w*|difference|what would|what happens if|would happen|suppose|"
-                      r"trade-?offs?|versus|vs\.?|rather than|instead of|unlike)\b|\bif\b.*\b(were|was|had|removed|replaced|used)\b", re.I)
+_ANALYZE = re.compile(
+    r"\b(compare[sd]?|contrast|differ\w*|difference|what would|what happens if|would happen|suppose|"
+    r"trade-?offs?|versus|vs\.?|rather than|instead of|unlike)\b|\bif\b.*\b(were|was|had|removed|replaced|used)\b",
+    re.I,
+)
 _QUANTITY = re.compile(r"^\s*how (many|much|long|large|big|often)\b", re.I)
 _UNDERSTAND = re.compile(r"^\s*(how|why)\b|\b(explain|describe|purpose|reason for|role of)\b", re.I)
 
@@ -95,10 +100,16 @@ def _stems(text: str):
 
 def gpu_used_mib() -> int:
     try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=10,
-        ).stdout.strip().splitlines()[0]
+        out = (
+            subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            .stdout.strip()
+            .splitlines()[0]
+        )
         return int(out)
     except Exception:
         return 0
@@ -134,8 +145,22 @@ class LlamaServer:
         if path.stat().st_size > MAX_MODEL_BYTES:
             raise ValueError(f"{path.name} is larger than the allowed size for an 8 GB GPU")
         self.cmd = [
-            "llama", "serve", "-m", str(path), "--host", "127.0.0.1", "--port", str(PORT),
-            "-ngl", "99", "-c", str(ctx), "-np", "1", "--reasoning-budget", str(budget),
+            "llama",
+            "serve",
+            "-m",
+            str(path),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(PORT),
+            "-ngl",
+            "99",
+            "-c",
+            str(ctx),
+            "-np",
+            "1",
+            "--reasoning-budget",
+            str(budget),
         ]
         self.log_path = log_path
         self.proc = None
@@ -187,13 +212,21 @@ def ensure_base_db():
     db = DBManager(str(BASE_DB))
     started = time.time()
     result = ingest(
-        PDF, db, models.get_docling_converter(), MarkdownChunker(ChunkConfig(max_chunk_tokens=1000)),
-        ChunkEvaluator(), IDGenerator(), SimHashHandler(), on_duplicate="skip",
+        PDF,
+        db,
+        models.get_docling_converter(),
+        MarkdownChunker(ChunkConfig(max_chunk_tokens=1000)),
+        ChunkEvaluator(),
+        IDGenerator(),
+        SimHashHandler(),
+        on_duplicate="skip",
         sha256=hashlib.sha256(PDF.read_bytes()).hexdigest(),
     )
     info = {"status": result.status, "file_id": result.file_id, "seconds": round(time.time() - started, 1)}
     with db._connection() as con:
-        rows = con.execute("SELECT content_type, should_use, COUNT(*) n, ROUND(AVG(estimated_tokens)) tok FROM chunks GROUP BY 1, 2").fetchall()
+        rows = con.execute(
+            "SELECT content_type, should_use, COUNT(*) n, ROUND(AVG(estimated_tokens)) tok FROM chunks GROUP BY 1, 2"
+        ).fetchall()
     info["chunks"] = [dict(r) for r in rows]
     (RESULTS / "ingestion.json").write_text(json.dumps(info, indent=2))
     return info
@@ -202,8 +235,9 @@ def ensure_base_db():
 # ------------------------------------------------------------------------------ one run
 
 
-def run_one(model: str, prompt_set: str, budget: int, chunks, tag: str, validator, timeout_s: int = 3600,
-            verifier: str = "new"):
+def run_one(
+    model: str, prompt_set: str, budget: int, chunks, tag: str, validator, timeout_s: int = 3600, verifier: str = "new"
+):
     from qp_core.DBManager import DBManager
     from qp_pipeline import Enricher
     from qp_pipeline.prompts import get_prompt_set
@@ -218,8 +252,17 @@ def run_one(model: str, prompt_set: str, budget: int, chunks, tag: str, validato
         file_id = con.execute("SELECT file_id FROM files").fetchone()["file_id"]
         chunk_texts = {r["chunk_id"]: r["content"] for r in con.execute("SELECT chunk_id, content FROM chunks")}
 
-    record = {"run": run_id, "tag": tag, "model": model, "prompt_set": prompt_set, "budget": budget, "verifier": verifier,
-              "chunks": chunks, "status": "ok", "error": ""}
+    record = {
+        "run": run_id,
+        "tag": tag,
+        "model": model,
+        "prompt_set": prompt_set,
+        "budget": budget,
+        "verifier": verifier,
+        "chunks": chunks,
+        "status": "ok",
+        "error": "",
+    }
     vram_before = gpu_used_mib()
 
     class CountingLLM(Enricher.LLMClient):
@@ -237,16 +280,20 @@ def run_one(model: str, prompt_set: str, budget: int, chunks, tag: str, validato
 
     try:
         with LlamaServer(model, budget, RESULTS / f"{run_id}.llama.log"), VramSampler() as vram:
-            llm = CountingLLM(f"http://127.0.0.1:{PORT}/v1", timeout=float(os.environ.get("LLM_TIMEOUT_S", "240")),
-                              prompts=get_prompt_set(prompt_set))
+            llm = CountingLLM(
+                f"http://127.0.0.1:{PORT}/v1",
+                timeout=float(os.environ.get("LLM_TIMEOUT_S", "240")),
+                prompts=get_prompt_set(prompt_set),
+            )
             if verifier == "legacy":  # the pre-verify.py checks for prose as well as math
                 manager = Enricher.EnrichmentManager(db_path=str(scratch), llm=llm, validator=validator, judge=False)
             else:
                 from qp_pipeline import verify
 
                 judge = verify.D1Judge(os.environ["LIQUID_API_KEY"]) if verifier == "new+d1" else False
-                manager = Enricher.EnrichmentManager(db_path=str(scratch), llm=llm, validator=validator,
-                                                     verifier=verify.PairVerifier(), judge=judge)
+                manager = Enricher.EnrichmentManager(
+                    db_path=str(scratch), llm=llm, validator=validator, verifier=verify.PairVerifier(), judge=judge
+                )
             started = time.time()
             try:
                 manager.enrich_single_file(file_id)
@@ -289,16 +336,18 @@ def analyze(db_path: Path, chunk_texts):
     for q in qs:
         chunk = chunk_texts.get(q["chunk_id"], "")
         a_stems, c_stems, q_stems = _stems(q["answer_text"]), _stems(chunk), _stems(q["source_quote"] or "")
-        answers.append({
-            "words": len(q["answer_text"].split()),
-            "sentences": len(re.findall(r"[.!?](?:\s|$)", q["answer_text"])),
-            "coverage_chunk": len(a_stems & c_stems) / max(1, len(a_stems)),
-            "coverage_quote": len(a_stems & q_stems) / max(1, len(a_stems)),
-            "meta_ref_q": bool(META_REF.search(q["question_text"])),
-            "meta_ref_a": bool(META_REF.search(q["answer_text"])),
-            "hedge": bool(HEDGE.search(q["answer_text"])),
-            "quote_len": len(q["source_quote"] or ""),
-        })
+        answers.append(
+            {
+                "words": len(q["answer_text"].split()),
+                "sentences": len(re.findall(r"[.!?](?:\s|$)", q["answer_text"])),
+                "coverage_chunk": len(a_stems & c_stems) / max(1, len(a_stems)),
+                "coverage_quote": len(a_stems & q_stems) / max(1, len(a_stems)),
+                "meta_ref_q": bool(META_REF.search(q["question_text"])),
+                "meta_ref_a": bool(META_REF.search(q["answer_text"])),
+                "hedge": bool(HEDGE.search(q["answer_text"])),
+                "quote_len": len(q["source_quote"] or ""),
+            }
+        )
     texts = [q["question_text"].lower() for q in qs]
     dups = sum(1 for i, t in enumerate(texts) if any(fuzz.token_sort_ratio(t, u) > 80 for u in texts[:i]))
     n = len(qs)
@@ -307,8 +356,10 @@ def analyze(db_path: Path, chunk_texts):
         return round(st.mean(a[key] for a in answers), 3) if answers else None
 
     return {
-        "usable_chunks": used, "enriched_chunks": enrich,
-        "accepted": n, "rejected": len(rej),
+        "usable_chunks": used,
+        "enriched_chunks": enrich,
+        "accepted": n,
+        "rejected": len(rej),
         "acceptance": round(n / (n + len(rej)), 3) if n + len(rej) else None,
         "rejection_reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
         "metadata_failed_chunks": reasons.get("Metadata generation failed", 0),
@@ -337,8 +388,12 @@ def write_samples(db_path: Path, out: Path, record):
     ).fetchall()
     lines = [f"# {record['run']}", f"status: {record['status']}  accepted: {record['metrics']['accepted']}", ""]
     for q in rows:
-        lines += [f"**[{q['difficulty']}] (chunk {q['chunk_index']}) {q['question_text']}**", f"- answer: {q['answer_text']}",
-                  f"- quote: {q['source_quote']}", ""]
+        lines += [
+            f"**[{q['difficulty']}] (chunk {q['chunk_index']}) {q['question_text']}**",
+            f"- answer: {q['answer_text']}",
+            f"- quote: {q['source_quote']}",
+            "",
+        ]
     out.write_text("\n".join(lines))
 
 
@@ -358,8 +413,10 @@ def _bloom_from_db(db_path: Path) -> dict:
 def build_report(tag_filter: str = ""):
     runs = [json.loads(p.read_text()) for p in sorted(RESULTS.glob("*.json")) if p.name != "ingestion.json"]
     runs = [r for r in runs if tag_filter in r["tag"]]
-    head = ("| run | model | prompts | budget | status | accepted | rejected | accept % | grounding (mean) | <0.7 | meta-ref Q/A | dup | ans words | "
-            "E/M/H | R/U/A (stem) | min | s/accepted | VRAM peak |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    head = (
+        "| run | model | prompts | budget | status | accepted | rejected | accept % | grounding (mean) | <0.7 | meta-ref Q/A | dup | ans words | "
+        "E/M/H | R/U/A (stem) | min | s/accepted | VRAM peak |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    )
     rows = []
     for r in runs:
         m = r["metrics"]
@@ -391,10 +448,16 @@ def main():
     run.add_argument("--budgets", default="1024")
     run.add_argument("--chunks", default="core", help="core | smoke | comma-separated chunk_index values")
     run.add_argument("--tag", default="exp")
-    run.add_argument("--verifier", choices=["legacy", "new", "new+d1"], default="new",
-                     help="how question/answer pairs are checked (legacy = the checks before verify.py; new+d1 also "
-                          "sends every surviving pair to Liquid AI's D1, needs LIQUID_API_KEY)")
-    run.add_argument("--cooldown", type=int, default=COOLDOWN_S, help="seconds to let the GPU rest after each run (0 = off)")
+    run.add_argument(
+        "--verifier",
+        choices=["legacy", "new", "new+d1"],
+        default="new",
+        help="how question/answer pairs are checked (legacy = the checks before verify.py; new+d1 also "
+        "sends every surviving pair to Liquid AI's D1, needs LIQUID_API_KEY)",
+    )
+    run.add_argument(
+        "--cooldown", type=int, default=COOLDOWN_S, help="seconds to let the GPU rest after each run (0 = off)"
+    )
     rep = sub.add_parser("report")
     rep.add_argument("--tag", default="")
     args = ap.parse_args()
@@ -409,7 +472,9 @@ def main():
     from qp_pipeline.Enricher import AnswerValidator
 
     validator = AnswerValidator()
-    combos = [(m, p, int(b)) for m in args.models.split(",") for p in args.prompts.split(",") for b in args.budgets.split(",")]
+    combos = [
+        (m, p, int(b)) for m in args.models.split(",") for p in args.prompts.split(",") for b in args.budgets.split(",")
+    ]
     for i, (model, prompt_set, budget) in enumerate(combos):
         if i and args.cooldown > 0:
             print(f"\ncooling down {args.cooldown}s before the next run", flush=True)
@@ -417,8 +482,11 @@ def main():
         print(f"\n=== {model} | {prompt_set} | budget {budget} | chunks {chunks}", flush=True)
         r = run_one(model, prompt_set, budget, chunks, args.tag, validator, verifier=args.verifier)
         m = r["metrics"]
-        print(f"    {r['status']}  {r.get('seconds', '-')}s  accepted={m['accepted']} rejected={m['rejected']} "
-              f"grounding={m['grounding_chunk_mean']} vram_peak={r.get('vram_peak_mib')} {r['error']}", flush=True)
+        print(
+            f"    {r['status']}  {r.get('seconds', '-')}s  accepted={m['accepted']} rejected={m['rejected']} "
+            f"grounding={m['grounding_chunk_mean']} vram_peak={r.get('vram_peak_mib')} {r['error']}",
+            flush=True,
+        )
     print("\n" + build_report(args.tag))
 
 

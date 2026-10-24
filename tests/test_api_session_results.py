@@ -56,8 +56,14 @@ def test_stored_history_has_a_version_header_and_per_question_fields(scene):
     assert h["v"] == 1 and h["file_id"] == scene.fid
     (q,) = h["questions"]
     assert set(q) == {
-        "question_id", "question_text", "user_answer", "reference_answer",
-        "similarity", "confidence", "feedback", "timestamp",
+        "question_id",
+        "question_text",
+        "user_answer",
+        "reference_answer",
+        "similarity",
+        "confidence",
+        "feedback",
+        "timestamp",
     }
     assert q["user_answer"] == "Photosynthesis makes glucose"
     assert q["question_text"] in ("Q1?", "Q2?", "Q3?")
@@ -187,16 +193,26 @@ def test_summary_requires_authentication(scene):
 def test_history_lists_own_sessions_newest_first(scene, app_env, users):
     other_uid, other_headers = users.create("bob")
     db = app_env.db
-    db.save_session_result("old", scene.uid, "2026-01-01T09:00:00+00:00", "2026-01-01T09:10:00+00:00", 3, 0.5, "Easy", "{}")
-    db.save_session_result("new", scene.uid, "2026-03-01T09:00:00+00:00", "2026-03-01T09:10:00+00:00", 5, 0.83333, "Hard", "{}")
-    db.save_session_result("bobs", other_uid, "2026-02-01T09:00:00+00:00", "2026-02-01T09:10:00+00:00", 1, 0.1, "Easy", "{}")
+    db.save_session_result(
+        "old", scene.uid, "2026-01-01T09:00:00+00:00", "2026-01-01T09:10:00+00:00", 3, 0.5, "Easy", "{}"
+    )
+    db.save_session_result(
+        "new", scene.uid, "2026-03-01T09:00:00+00:00", "2026-03-01T09:10:00+00:00", 5, 0.83333, "Hard", "{}"
+    )
+    db.save_session_result(
+        "bobs", other_uid, "2026-02-01T09:00:00+00:00", "2026-02-01T09:10:00+00:00", 1, 0.1, "Easy", "{}"
+    )
 
     body = scene.client.get("/api/interview/history", headers=scene.headers).json()
     assert [s["session_id"] for s in body["sessions"]] == ["new", "old"]
     first = body["sessions"][0]
     assert first == {
-        "session_id": "new", "start_time": "2026-03-01T09:00:00+00:00", "end_time": "2026-03-01T09:10:00+00:00",
-        "questions_attempted": 5, "average_similarity": 0.833, "final_difficulty": "Hard",
+        "session_id": "new",
+        "start_time": "2026-03-01T09:00:00+00:00",
+        "end_time": "2026-03-01T09:10:00+00:00",
+        "questions_attempted": 5,
+        "average_similarity": 0.833,
+        "final_difficulty": "Hard",
     }
     bobs = scene.client.get("/api/interview/history", headers=other_headers).json()["sessions"]
     assert [s["session_id"] for s in bobs] == ["bobs"]

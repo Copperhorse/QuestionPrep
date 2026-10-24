@@ -19,9 +19,13 @@ def test_ingest_hands_the_callers_id_to_the_background_task(app_env, client, ali
     uid, headers = alice
     calls = []
     monkeypatch.setattr(app_env, "run_ingestion_task", lambda path, user_id, sha256=None: calls.append((path, user_id)))
-    res = client.post("/api/files/ingest", headers=headers, files={"file": ("../../etc/notes.pdf", io.BytesIO(b"%PDF-1.7 x"), "application/pdf")})
+    res = client.post(
+        "/api/files/ingest",
+        headers=headers,
+        files={"file": ("../../etc/notes.pdf", io.BytesIO(b"%PDF-1.7 x"), "application/pdf")},
+    )
     assert res.status_code == 200 and res.json()["status"] == "processing"
-    (path, user_id), = calls
+    ((path, user_id),) = calls
     assert user_id == uid
     assert path.parent == app_env.DATA_DIR and path.name.endswith("_notes.pdf")  # no path traversal
     assert res.json()["filename"] == "notes.pdf"
@@ -107,13 +111,17 @@ def test_interview_full_flow(app_env, client, alice):
     status = client.get(f"/api/interview/{sid}/status", headers=headers).json()
     assert status["alive"] and status["state"] == "IN_PROGRESS" and status["questions_answered"] == 0
 
-    first = client.post("/api/interview/evaluate", headers=headers, json={"session_id": sid, "user_answer": REF + " " + REF2})
+    first = client.post(
+        "/api/interview/evaluate", headers=headers, json={"session_id": sid, "user_answer": REF + " " + REF2}
+    )
     assert first.status_code == 200
     ev = first.json()
     assert not ev["is_terminal"] and ev["next_question"] in ("Q1?", "Q2?")
     assert 0.0 <= ev["evaluation"]["similarity"] <= 1.0
 
-    last = client.post("/api/interview/evaluate", headers=headers, json={"session_id": sid, "user_answer": "anything at all"}).json()
+    last = client.post(
+        "/api/interview/evaluate", headers=headers, json={"session_id": sid, "user_answer": "anything at all"}
+    ).json()
     assert last["is_terminal"] and last["next_question"] is None
 
     summary = client.get(f"/api/interview/{sid}/summary", headers=headers).json()
@@ -131,7 +139,9 @@ def test_interview_is_scoped_to_the_requested_file(app_env, client, alice):
     for _ in range(4):
         started = _start(client, headers, file_id=f1).json()
         seen = {started["first_question"]}
-        nxt = client.post("/api/interview/evaluate", headers=headers, json={"session_id": started["session_id"], "user_answer": "x"}).json()
+        nxt = client.post(
+            "/api/interview/evaluate", headers=headers, json={"session_id": started["session_id"], "user_answer": "x"}
+        ).json()
         seen.add(nxt["next_question"])
         assert seen == {"F1-A?", "F1-B?"}
 
@@ -156,7 +166,9 @@ def test_evaluate_validation(app_env, client, alice):
     uid, headers = alice
     fid = seed_file(app_env.db, uid)
     sid = _start(client, headers, file_id=fid).json()["session_id"]
-    too_long = client.post("/api/interview/evaluate", headers=headers, json={"session_id": sid, "user_answer": "x" * 5001})
+    too_long = client.post(
+        "/api/interview/evaluate", headers=headers, json={"session_id": sid, "user_answer": "x" * 5001}
+    )
     assert too_long.status_code == 422
     unknown = client.post("/api/interview/evaluate", headers=headers, json={"session_id": "nope", "user_answer": "x"})
     assert unknown.status_code == 404
@@ -166,7 +178,9 @@ def test_evaluating_after_the_last_question_returns_an_error_payload(app_env, cl
     uid, headers = alice
     fid = seed_file(app_env.db, uid, questions=[("Only?", REF)])
     sid = _start(client, headers, file_id=fid).json()["session_id"]
-    assert client.post("/api/interview/evaluate", headers=headers, json={"session_id": sid, "user_answer": "a"}).json()["is_terminal"]
+    assert client.post("/api/interview/evaluate", headers=headers, json={"session_id": sid, "user_answer": "a"}).json()[
+        "is_terminal"
+    ]
     again = client.post("/api/interview/evaluate", headers=headers, json={"session_id": sid, "user_answer": "a"})
     assert again.status_code == 200 and "error" in again.json()
 

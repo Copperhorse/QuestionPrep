@@ -91,12 +91,26 @@ def p_above(better, worse):
 def score_all(engine, cases):
     rows = []
     for c in cases:
-        q = QuestionObj(id=c["id"], text=c["question"], answer=c["reference"], type="open", difficulty=c["difficulty"], tags=[])
+        q = QuestionObj(
+            id=c["id"], text=c["question"], answer=c["reference"], type="open", difficulty=c["difficulty"], tags=[]
+        )
         r = engine.analyze_response(q, c["answer"])
-        rows.append({"id": c["id"], "kind": c["kind"], "grade": c["grade"], "words": c["words"], "split": c["split"],
-                     "reference_words": len(c["reference"].split()), "similarity": round(r.similarity, 4),
-                     "bi": round(r.bi_score, 4), "length_ratio": round(r.length_ratio, 3), "grader": r.grader,
-                     "nli": r.nli.verdict if r.nli else None, "feedback": feedback_category(r.feedback)})
+        rows.append(
+            {
+                "id": c["id"],
+                "kind": c["kind"],
+                "grade": c["grade"],
+                "words": c["words"],
+                "split": c["split"],
+                "reference_words": len(c["reference"].split()),
+                "similarity": round(r.similarity, 4),
+                "bi": round(r.bi_score, 4),
+                "length_ratio": round(r.length_ratio, 3),
+                "grader": r.grader,
+                "nli": r.nli.verdict if r.nli else None,
+                "feedback": feedback_category(r.feedback),
+            }
+        )
     return rows
 
 
@@ -107,21 +121,46 @@ def report(rows, title):
     by_grade = defaultdict(list)
     for r in rows:
         by_grade[r["grade"]].append(r["similarity"])
-    print("P(score of a better answer > score of a worse one):",
-          "  ".join(f"{hi} vs {lo}: {p_above(by_grade[hi], by_grade[lo]):.2f}" for hi, lo in ((3, 0), (3, 1), (3, 2), (2, 1), (2, 0), (1, 0))))
+    print(
+        "P(score of a better answer > score of a worse one):",
+        "  ".join(
+            f"{hi} vs {lo}: {p_above(by_grade[hi], by_grade[lo]):.2f}"
+            for hi, lo in ((3, 0), (3, 1), (3, 2), (2, 1), (2, 0), (1, 0))
+        ),
+    )
     print("\nmean similarity by grade (min .. max):")
     for g in (3, 2, 1, 0):
         v = by_grade[g]
         print(f"  grade {g}: n={len(v):2d}  mean {st.mean(v):.2f}  ({min(v):.2f} .. {max(v):.2f})")
-    print("\nby kind:  " + "   ".join(f"{k} {st.mean(r['similarity'] for r in rows if r['kind'] == k):.2f}"
-                                     for k in ("concise", "paraphrase", "full", "mostly", "partial", "related", "vague", "cutoff", "wrong", "unrelated")
-                                     if any(r["kind"] == k for r in rows)))
-    print("\ncorrect answers (grade 3) by length bucket:  mean similarity / share with a length-related message or penalty")
+    print(
+        "\nby kind:  "
+        + "   ".join(
+            f"{k} {st.mean(r['similarity'] for r in rows if r['kind'] == k):.2f}"
+            for k in (
+                "concise",
+                "paraphrase",
+                "full",
+                "mostly",
+                "partial",
+                "related",
+                "vague",
+                "cutoff",
+                "wrong",
+                "unrelated",
+            )
+            if any(r["kind"] == k for r in rows)
+        )
+    )
+    print(
+        "\ncorrect answers (grade 3) by length bucket:  mean similarity / share with a length-related message or penalty"
+    )
     for name, lo, hi in BUCKETS:
         v = [r for r in rows if r["grade"] == 3 and lo <= r["words"] <= hi]
         if v:
             flagged = sum(r["feedback"] in ("too_long", "cut_off") or "len penalty" in r["grader"] for r in v)
-            print(f"  {name:<14} n={len(v):2d}  mean {st.mean(r['similarity'] for r in v):.2f}  flagged {flagged}/{len(v)}")
+            print(
+                f"  {name:<14} n={len(v):2d}  mean {st.mean(r['similarity'] for r in v):.2f}  flagged {flagged}/{len(v)}"
+            )
     print("\nfeedback message by grade:")
     cats = ["praise", "aligned_lacks", "weak", "too_long", "cut_off", "contradicts", "other"]
     print(f"  {'grade':<7}" + "".join(f"{c:>15}" for c in cats))
@@ -130,10 +169,16 @@ def report(rows, title):
         print(f"  {g:<7}" + "".join(f"{c.get(k, 0):>15}" for k in cats))
     bad_praise = [r for r in rows if r["grade"] == 0 and r["similarity"] >= 0.6]
     cut_high = [r for r in rows if r["kind"] == "cutoff" and r["similarity"] >= 0.55]
-    hurt = [r for r in rows if r["grade"] >= 2 and (r["feedback"] in ("too_long", "cut_off") or "len penalty" in r["grader"])]
-    print(f"\nproblems: correct/mostly-correct answers given a length message or penalty: {len(hurt)}/{sum(r['grade'] >= 2 for r in rows)}"
-          f" | wrong or unrelated answers scoring >= 0.6: {len(bad_praise)}/{sum(r['grade'] == 0 for r in rows)}"
-          f" | cut-off answers scoring >= 0.55: {len(cut_high)}/{sum(r['kind'] == 'cutoff' for r in rows)}")
+    hurt = [
+        r
+        for r in rows
+        if r["grade"] >= 2 and (r["feedback"] in ("too_long", "cut_off") or "len penalty" in r["grader"])
+    ]
+    print(
+        f"\nproblems: correct/mostly-correct answers given a length message or penalty: {len(hurt)}/{sum(r['grade'] >= 2 for r in rows)}"
+        f" | wrong or unrelated answers scoring >= 0.6: {len(bad_praise)}/{sum(r['grade'] == 0 for r in rows)}"
+        f" | cut-off answers scoring >= 0.55: {len(cut_high)}/{sum(r['kind'] == 'cutoff' for r in rows)}"
+    )
     simulate(rows)
 
 
@@ -147,13 +192,19 @@ def simulate(rows, trials=300, seed=5):
     for r in rows:
         pool[r["grade"]].append(r["similarity"])
     scripts = {
-        "8 correct": [3] * 8, "8 wrong": [0] * 8, "8 weak": [1] * 8,
-        "3 correct, 3 wrong, 3 correct": [3, 3, 3, 0, 0, 0, 3, 3, 3], "alternating correct/wrong": [3, 0] * 4,
-        "4 mostly-correct": [2] * 4, "3 wrong then 5 correct": [0, 0, 0, 3, 3, 3, 3, 3],
+        "8 correct": [3] * 8,
+        "8 wrong": [0] * 8,
+        "8 weak": [1] * 8,
+        "3 correct, 3 wrong, 3 correct": [3, 3, 3, 0, 0, 0, 3, 3, 3],
+        "alternating correct/wrong": [3, 0] * 4,
+        "4 mostly-correct": [2] * 4,
+        "3 wrong then 5 correct": [0, 0, 0, 3, 3, 3, 3, 3],
     }
     rnd = random.Random(seed)
-    print(f"\ndifficulty replay (alpha={alpha}, Hard>{hard}, Easy<{easy}, start 0.5 Medium); "
-          f"label after each turn, most common over {trials} draws, and turns to first reach Hard / Easy:")
+    print(
+        f"\ndifficulty replay (alpha={alpha}, Hard>{hard}, Easy<{easy}, start 0.5 Medium); "
+        f"label after each turn, most common over {trials} draws, and turns to first reach Hard / Easy:"
+    )
     for name, grades in scripts.items():
         traj, first_hard, first_easy = [], [], []
         for _ in range(trials):
@@ -167,8 +218,12 @@ def simulate(rows, trials=300, seed=5):
         common = [Counter(t[i] for t in traj).most_common(1)[0][0][0] for i in range(len(grades))]
         fh = [x for x in first_hard if x]
         fe = [x for x in first_easy if x]
-        print(f"  {name:<32} {''.join(common)}   Hard in {len(fh)}/{trials} runs" + (f" (median turn {st.median(fh):.0f})" if fh else "")
-              + f", Easy in {len(fe)}/{trials}" + (f" (median turn {st.median(fe):.0f})" if fe else ""))
+        print(
+            f"  {name:<32} {''.join(common)}   Hard in {len(fh)}/{trials} runs"
+            + (f" (median turn {st.median(fh):.0f})" if fh else "")
+            + f", Easy in {len(fe)}/{trials}"
+            + (f" (median turn {st.median(fe):.0f})" if fe else "")
+        )
 
 
 def run_game_loop_cases(engine):
@@ -181,8 +236,12 @@ def run_game_loop_cases(engine):
         inb = case["band"][0] <= r.similarity <= case["band"][1]
         ok += inb
         if not inb:
-            out.append(f"  out of band: {case['name']} ({case['kind']}, expected {case['band']}): {r.similarity:.2f} [{r.grader}]")
-    print(f"\n{'=' * 100}\nthe 34 long-reference cases (scoring_cases.py): {ok}/{len(TEST_CASES)} in their expected band")
+            out.append(
+                f"  out of band: {case['name']} ({case['kind']}, expected {case['band']}): {r.similarity:.2f} [{r.grader}]"
+            )
+    print(
+        f"\n{'=' * 100}\nthe 34 long-reference cases (scoring_cases.py): {ok}/{len(TEST_CASES)} in their expected band"
+    )
     print("\n".join(out))
 
 

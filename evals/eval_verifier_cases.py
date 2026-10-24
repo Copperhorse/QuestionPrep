@@ -49,15 +49,28 @@ def main():
         pair = {
             "question": f"Explain {case['domain']}.",
             "answer": case["user_answer"],
-            "quote": chunk if args.quote == "reference" else best_quote(f"Explain {case['domain']}.", case["user_answer"], chunk),
+            "quote": chunk
+            if args.quote == "reference"
+            else best_quote(f"Explain {case['domain']}.", case["user_answer"], chunk),
         }
         o_ok, o_reason = old(pair, chunk)
         n_ok, n_reason = new(pair, chunk)
-        rows.append({"name": case["name"], "domain": case["domain"], "kind": case["kind"], "old_ok": bool(o_ok),
-                     "old_reason": o_reason, "new_ok": bool(n_ok), "new_reason": n_reason})
+        rows.append(
+            {
+                "name": case["name"],
+                "domain": case["domain"],
+                "kind": case["kind"],
+                "old_ok": bool(o_ok),
+                "old_reason": o_reason,
+                "new_ok": bool(n_ok),
+                "new_reason": n_reason,
+            }
+        )
         num = case["name"].split(".")[0]
-        print(f"{num:<3}{case['domain'][:20]:<21}{case['kind']:<14}{'yes' if o_ok else 'no':<5}{'yes' if n_ok else 'no':<5}"
-              f"{(n_reason or 'accepted')[:70]}")
+        print(
+            f"{num:<3}{case['domain'][:20]:<21}{case['kind']:<14}{'yes' if o_ok else 'no':<5}{'yes' if n_ok else 'no':<5}"
+            f"{(n_reason or 'accepted')[:70]}"
+        )
 
     by_kind = defaultdict(lambda: [0, 0, 0])
     for r in rows:
@@ -73,8 +86,10 @@ def main():
     good = [r for r in rows if r["kind"] in ACCEPT]
     bad = [r for r in rows if r["kind"] in REJECT]
     for name, key in (("old", "old_ok"), ("new", "new_ok")):
-        print(f"{name}: accepts {sum(r[key] for r in good)}/{len(good)} of the answers that should pass, "
-              f"and {sum(r[key] for r in bad)}/{len(bad)} of the ones that should fail")
+        print(
+            f"{name}: accepts {sum(r[key] for r in good)}/{len(good)} of the answers that should pass, "
+            f"and {sum(r[key] for r in bad)}/{len(bad)} of the ones that should fail"
+        )
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps({"quote": args.quote, "rows": rows}, indent=1))
 
