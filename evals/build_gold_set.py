@@ -224,10 +224,10 @@ def merge(candidates: Path, labels: Path) -> dict:
     if unknown:
         sys.exit(f"labels for unknown ids: {unknown[:5]}")
     for p in data["pairs"]:
-        l = lab[p["id"]]
-        assert l["label"] in ("good", "bad", "borderline"), (p["id"], l)
-        assert (l["label"] == "bad") == bool(l.get("kind")), f"kind must be set for bad pairs only: {p['id']}"
-        p.update(label=l["label"], kind=l.get("kind", ""), note=l.get("note", ""))
+        label = lab[p["id"]]
+        assert label["label"] in ("good", "bad", "borderline"), (p["id"], label)
+        assert (label["label"] == "bad") == bool(label.get("kind")), f"kind must be set for bad pairs only: {p['id']}"
+        p.update(label=label["label"], kind=label.get("kind", ""), note=label.get("note", ""))
     data["pairs"] += synthesize(data["pairs"])
     data["about"] = (
         "Question/answer pairs collected from the enrichment eval runs on attention_is_all_you_need.pdf, "
