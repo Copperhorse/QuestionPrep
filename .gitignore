@@ -6,7 +6,6 @@ dist/
 wheels/
 *.egg-info
 .venv
-.python-version
 
 # Tool caches
 .pytest_cache/
