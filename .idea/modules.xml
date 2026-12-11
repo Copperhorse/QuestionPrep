@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectModuleManager">
+    <modules>
+      <module fileurl="file://$PROJECT_DIR$/.idea/orchestrator.iml" filepath="$PROJECT_DIR$/.idea/orchestrator.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/qp-core.iml" filepath="$PROJECT_DIR$/.idea/qp-core.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/qp-notebooks.iml" filepath="$PROJECT_DIR$/.idea/qp-notebooks.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/qp-pipeline.iml" filepath="$PROJECT_DIR$/.idea/qp-pipeline.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/qp-voice.iml" filepath="$PROJECT_DIR$/.idea/qp-voice.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/questionprep.iml" filepath="$PROJECT_DIR$/.idea/questionprep.iml" />
+    </modules>
+  </component>
+</project>

@@ -4,7 +4,7 @@ import time  # <--- Added for timing
 import uuid
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 # ============================================================
 # 1. DEPENDENCY CHECKS
@@ -76,10 +76,10 @@ class NativeTextSplitter:
         self.chunk_size = chunk_size
         self.separators = ["\n\n", "\n", ". ", " ", ""]
 
-    def split_text(self, text: str) -> List[str]:
+    def split_text(self, text: str) -> list[str]:
         return self._split(text, self.separators)
 
-    def _split(self, text: str, separators: List[str]) -> List[str]:
+    def _split(self, text: str, separators: list[str]) -> list[str]:
         final_chunks = []
         separator = separators[-1]
         new_separators = []
@@ -125,7 +125,7 @@ class NativeTextSplitter:
 
 
 class MarkdownChunker:
-    def __init__(self, config: Optional[ChunkConfig] = None):
+    def __init__(self, config: ChunkConfig | None = None):
         self.config = config or ChunkConfig()
 
         # Patterns for identifying special blocks
@@ -153,7 +153,7 @@ class MarkdownChunker:
     # A. MASKING UTILITIES (Protection)
     # -----------------------------------------------------------------
 
-    def _mask_content(self, text: str) -> Tuple[str, Dict[str, Tuple[str, ContentType]]]:
+    def _mask_content(self, text: str) -> tuple[str, dict[str, tuple[str, ContentType]]]:
         mask_store = {}
         masked_text = text
 
@@ -198,7 +198,7 @@ class MarkdownChunker:
     # C. HIERARCHY SPLITTING
     # -----------------------------------------------------------------
 
-    def _split_hierarchical_sections(self, text: str) -> List[Dict[str, Any]]:
+    def _split_hierarchical_sections(self, text: str) -> list[dict[str, Any]]:
         lines = text.split("\n")
         sections = []
         current_content = []
@@ -266,8 +266,8 @@ class MarkdownChunker:
     # -----------------------------------------------------------------
 
     def _process_section_blocks(
-        self, section: Dict[str, Any], mask_store: Dict[str, Tuple[str, ContentType]]
-    ) -> List[Dict[str, Any]]:
+        self, section: dict[str, Any], mask_store: dict[str, tuple[str, ContentType]]
+    ) -> list[dict[str, Any]]:
         masked_text = section["content"]
         if not masked_text:
             return []
@@ -333,7 +333,7 @@ class MarkdownChunker:
     # E. MAIN PROCESS
     # -----------------------------------------------------------------
 
-    def process(self, markdown_text: str) -> List[Dict[str, Any]]:
+    def process(self, markdown_text: str) -> list[dict[str, Any]]:
         masked_text, mask_store = self._mask_content(markdown_text)
         norm_text = self._normalize_headers(masked_text)
         sections = self._split_hierarchical_sections(norm_text)
@@ -347,7 +347,7 @@ class MarkdownChunker:
 
         return self._add_ids(all_chunks)
 
-    def _merge_chunks(self, chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _merge_chunks(self, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not chunks:
             return []
         merged = []
@@ -373,7 +373,7 @@ class MarkdownChunker:
             merged.append(buffer)
         return merged
 
-    def _add_ids(self, chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _add_ids(self, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for i, c in enumerate(chunks):
             c["chunk_id"] = str(uuid.uuid4())
             c["chunk_index"] = i
@@ -385,7 +385,7 @@ class MarkdownChunker:
         return chunks
 
 
-def chunk_markdown(text: str, **kwargs) -> List[Dict[str, Any]]:
+def chunk_markdown(text: str, **kwargs) -> list[dict[str, Any]]:
     config = ChunkConfig(**kwargs)
     return MarkdownChunker(config).process(text)
 

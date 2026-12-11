@@ -34,7 +34,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from collections.abc import Callable, Mapping, Sequence
 
 import httpx
 from rapidfuzz import fuzz
@@ -107,7 +107,7 @@ class Verdict:
 # ----------------------------------------------------------------------------- text helpers
 
 
-def _canon(text: str) -> Tuple[str, List[int]]:
+def _canon(text: str) -> tuple[str, list[int]]:
     """Lower-case alphanumerics only, with the index of each kept character in `text`."""
     chars, index = [], []
     for i, ch in enumerate(text):
@@ -117,7 +117,7 @@ def _canon(text: str) -> Tuple[str, List[int]]:
     return "".join(chars), index
 
 
-def _sentence_spans(text: str) -> List[Tuple[int, int]]:
+def _sentence_spans(text: str) -> list[tuple[int, int]]:
     spans, start = [], 0
     for m in re.finditer(r"(?<=[.!?])\s+", text):
         spans.append((start, m.start()))
@@ -134,7 +134,7 @@ def _snap(chunk: str, start: int, end: int, max_sentences: int) -> str:
     return chunk[start:end].strip()
 
 
-def locate_quote(quote: str, chunk: str, cfg: VerifyConfig = VerifyConfig()) -> Optional[str]:
+def locate_quote(quote: str, chunk: str, cfg: VerifyConfig = VerifyConfig()) -> str | None:
     """The verbatim chunk text the quote refers to, or None when the quote is not in the chunk."""
     q, _ = _canon(quote)
     c, idx = _canon(chunk)
@@ -153,17 +153,17 @@ def _stem(word: str) -> str:
     return word[:5]
 
 
-def _content_stems(text: str) -> Set[str]:
+def _content_stems(text: str) -> set[str]:
     """Stems of words of 4+ letters (stop and meta words removed): the words that carry meaning."""
     return {_stem(w) for w in _content_words(text)}
 
 
-def _content_words(text: str) -> List[str]:
+def _content_words(text: str) -> list[str]:
     text = re.sub(r"\\[A-Za-z]+", " ", text)  # LaTeX commands such as \\sqrt, \\text
     return [w for w in re.findall(r"[a-z]{4,}", text.lower()) if w not in _STOP and w not in _META]
 
 
-def _numbers(text: str) -> Set[int]:
+def _numbers(text: str) -> set[int]:
     nums = {int(n) for n in re.findall(r"(?<![\w.])\d+(?![\w])", text)}
     nums |= {_NUMBER_WORDS[w] for w in re.findall(r"[a-z]+", text.lower()) if w in _NUMBER_WORDS}
     return nums
@@ -174,7 +174,7 @@ _SHORT_STOP = frozenset(
 )
 
 
-def _tokens(text: str) -> Set[str]:
+def _tokens(text: str) -> set[str]:
     """Every token that could be new information: words (also 3-letter ones such as "two"),
     numbers and single-letter symbols."""
     return {
@@ -193,8 +193,8 @@ def check_support(
     quote: str,
     question: str,
     cfg: VerifyConfig,
-    is_rare: Optional[Callable[[str], bool]] = None,
-) -> Tuple[bool, str]:
+    is_rare: Callable[[str], bool] | None = None,
+) -> tuple[bool, str]:
     source = quote if cfg.support_scope == "quote" else chunk
     missing = _numbers(answer) - _numbers(chunk)
     if missing:
@@ -204,7 +204,7 @@ def check_support(
         if _tokens(answer) - _tokens(chunk) - _tokens(question):
             return False, "Unsupported symbol in answer"
         return True, ""
-    novel_words: List[str] = []
+    novel_words: list[str] = []
     for sentence in re.split(r"(?<=[.!?])\s+", answer):
         words = _content_words(sentence)
         novel = [w for w in words if _stem(w) not in known]
@@ -218,7 +218,7 @@ def check_support(
     return True, ""
 
 
-def check_addresses_question(question: str, answer: str) -> Tuple[bool, str]:
+def check_addresses_question(question: str, answer: str) -> tuple[bool, str]:
     if not (_tokens(answer) - _tokens(question)):
         return False, "Answer only restates the question"
     if _QUANTITY_Q.search(question):
@@ -241,8 +241,8 @@ def verify(
     chunk: str,
     quote: str,
     cfg: VerifyConfig = VerifyConfig(),
-    is_rare: Optional[Callable[[str], bool]] = None,
-    similarity: Optional[Callable[[str, str], float]] = None,
+    is_rare: Callable[[str], bool] | None = None,
+    similarity: Callable[[str, str], float] | None = None,
 ) -> Verdict:
     """Run every layer. `is_rare(word)` and `similarity(a, b)` are optional; a layer whose helper is
     missing is skipped, which keeps the function usable (and testable) without any model."""
@@ -296,9 +296,9 @@ class PairVerifier:
 
     def __init__(self, cfg: VerifyConfig = VerifyConfig()):
         self.cfg = cfg
-        self._helpers: Optional[EmbeddingHelpers] = None
+        self._helpers: EmbeddingHelpers | None = None
 
-    def validate(self, question: str, answer: str, chunk: str, source_quote: str) -> Tuple[bool, str]:
+    def validate(self, question: str, answer: str, chunk: str, source_quote: str) -> tuple[bool, str]:
         if self._helpers is None:
             self._helpers = EmbeddingHelpers()
         v = verify(question, answer, chunk, source_quote, self.cfg, self._helpers.is_rare, self._helpers.similarity)
@@ -349,7 +349,7 @@ class D1Judge:
         workers: int = 4,
         timeout: float = 60.0,
         retries: int = 5,
-        transport: Optional[httpx.BaseTransport] = None,
+        transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ):
         if not api_key:
@@ -358,7 +358,7 @@ class D1Judge:
         self._headers = {"Authorization": f"Bearer {api_key}"}  # never logged
         self._client = httpx.Client(timeout=timeout, transport=transport)
 
-    def probabilities(self, question: str, answer: str, source: str) -> Optional[Dict[str, float]]:
+    def probabilities(self, question: str, answer: str, source: str) -> dict[str, float] | None:
         """P(yes) for each D1 question, or None when the request itself is unusable (for example too large)."""
         body = {
             "model": "d1:free",
@@ -386,7 +386,7 @@ class D1Judge:
             self._sleep(min(2**attempt, 30))
         raise JudgeUnavailable(f"D1 is not responding after {self.retries} attempts ({last})")
 
-    def check(self, question: str, answer: str, source: str) -> Tuple[bool, str]:
+    def check(self, question: str, answer: str, source: str) -> tuple[bool, str]:
         probs = self.probabilities(question, answer, source)
         if probs is None:
             return True, ""
@@ -395,13 +395,13 @@ class D1Judge:
             return True, ""
         return False, f"D1 judge: {_D1_REASONS[worst]} (p={probs[worst]:.2f})"
 
-    def check_many(self, items: Sequence[Tuple[str, str, str]]) -> List[Tuple[bool, str]]:
+    def check_many(self, items: Sequence[tuple[str, str, str]]) -> list[tuple[bool, str]]:
         """`check` for several (question, answer, source) triples, a few requests at a time, in order."""
         with ThreadPoolExecutor(self.workers) as pool:
             return list(pool.map(lambda t: self.check(*t), items))
 
 
-def judge_from_env(env: Optional[Mapping[str, str]] = None) -> Optional[D1Judge]:
+def judge_from_env(env: Mapping[str, str] | None = None) -> D1Judge | None:
     """The optional judge chosen by QP_VERIFY_JUDGE (unset, "off" or "none": no judge). Only "d1" exists; it needs
     LIQUID_API_KEY and reads QP_D1_THRESHOLD (default D1_DEFAULT_THRESHOLD). Raises ValueError for a bad setting."""
     env = os.environ if env is None else env

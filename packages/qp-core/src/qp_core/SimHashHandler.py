@@ -5,7 +5,7 @@ Handles SimHash generation and duplicate detection
 
 import logging
 import re
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Union
 
 from simhash import Simhash, SimhashIndex
 
@@ -56,7 +56,7 @@ class SimHashHandler:
             self.logger.error(f"Error generating simhash: {str(e)}")
             raise
 
-    def _get_ngram_features(self, text: str, width: int = 3) -> List[str]:
+    def _get_ngram_features(self, text: str, width: int = 3) -> list[str]:
         """Generate character n-gram features for SimHash."""
         text = text.lower()
         text = re.sub(r"[^\w]+", "", text)
@@ -73,7 +73,7 @@ class SimHashHandler:
             self.logger.error(f"Error adding to index: {str(e)}")
             raise
 
-    def load_index_from_data(self, data: Union[List[Tuple[str, str]], Dict[str, str]]):
+    def load_index_from_data(self, data: Union[list[tuple[str, str]], dict[str, str]]):
         """
         Load multiple simhashes into the index.
         Supports both Dict {simhash: file_id} and List [(file_id, simhash)].
@@ -101,7 +101,7 @@ class SimHashHandler:
             self.logger.error(f"Error loading index: {str(e)}")
             raise
 
-    def check_duplicate(self, text: str, use_words: bool = False) -> Dict[str, Any]:
+    def check_duplicate(self, text: str, use_words: bool = False) -> dict[str, Any]:
         """Check if document is a duplicate."""
         try:
             # Generate simhash

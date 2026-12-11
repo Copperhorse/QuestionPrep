@@ -14,7 +14,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 try:
     from openai import OpenAI
@@ -47,7 +47,7 @@ logger = logging.getLogger("LLMReasoningPipeline")
 # TEST DATA — 34 cases across 5 domains
 # ══════════════════════════════════════════════════════════════════════════════
 
-TEST_CASES: List[Dict[str, Any]] = []
+TEST_CASES: list[dict[str, Any]] = []
 
 REF_ATTENTION = (
     "Self-attention in transformers computes a weighted sum of all input tokens "
@@ -323,7 +323,7 @@ DOMAIN_REFS = {
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-def robust_json_extract(text: str) -> Dict[str, Any]:
+def robust_json_extract(text: str) -> dict[str, Any]:
     """
     Extract a JSON dict from text that may contain reasoning traces, markdown,
     or other noise. Tries multiple strategies from most to least reliable.
@@ -414,7 +414,7 @@ class ReasoningLLMGrader:
         self.client = OpenAI(base_url=base_url, api_key=api_key)
         self.model = model
 
-    def grade(self, reference: str, user_answer: str) -> Dict[str, Any]:
+    def grade(self, reference: str, user_answer: str) -> dict[str, Any]:
         sys_prompt = (
             "You are an expert technical interviewer grading student answers. "
             "Compare the STUDENT ANSWER to the REFERENCE ANSWER and assign a score 0–10. "

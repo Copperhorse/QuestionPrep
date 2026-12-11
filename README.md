@@ -61,7 +61,6 @@ the web app: `bash scripts/enrichment.sh`.
 ```bash
 uv run pytest                    # unit + API tests, ~40 s, no GPU or LLM
 uv run pytest -m gpu             # scoring cases against the real bge / NLI models
-uv run pytest -m llm             # smoke test against a running llama server
 uv run ruff check .              # lint
 uv run python scripts/reconcile_chroma.py          # check SQLite ↔ Chroma consistency
 uv run python evals/eval_game_loop.py              # scoring report on labelled answers

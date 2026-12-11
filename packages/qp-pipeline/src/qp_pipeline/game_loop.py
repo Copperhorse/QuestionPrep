@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum, auto
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from rapidfuzz import fuzz
@@ -179,7 +178,7 @@ class QuestionObj:
     answer: str
     type: str
     difficulty: str
-    tags: List[str]
+    tags: list[str]
 
 
 @dataclass
@@ -220,7 +219,7 @@ class TurnResult:
     confidence: float  # = similarity (kept for API compatibility)
     feedback: str
     grader: str = "lexical"
-    nli: Optional[NLIResult] = None  # None when CE wasn't run
+    nli: NLIResult | None = None  # None when CE wasn't run
     # Filled in by LogicEngine.analyze_response / InterviewSession.evaluate_turn so a finished
     # session can be stored and shown later without the question bank.
     question_text: str = ""
@@ -230,8 +229,8 @@ class TurnResult:
 
 @dataclass
 class InterviewContext:
-    current_question: Optional[QuestionObj] = None
-    history: List[TurnResult] = field(default_factory=list)
+    current_question: QuestionObj | None = None
+    history: list[TurnResult] = field(default_factory=list)
     difficulty_score: float = 0.5
     difficulty_label: str = "Medium"
 
@@ -246,7 +245,7 @@ class ChromaVerifier:
 
     def __init__(self, persist_directory: str = str(CHROMA_DIR)):
         self._collection = None
-        self._model: Optional[SentenceTransformer] = None
+        self._model: SentenceTransformer | None = None
         self._ready = False
         if not CHROMA_AVAILABLE or not Path(persist_directory).exists():
             return
@@ -269,14 +268,14 @@ class ChromaVerifier:
         except Exception:
             return 0
 
-    def _get_model(self) -> Optional[SentenceTransformer]:
+    def _get_model(self) -> SentenceTransformer | None:
         if not BGE_AVAILABLE:
             return None
         if self._model is None:
             self._model = models.get_bi_encoder(BGE_MODEL)
         return self._model
 
-    def query(self, text: str, n: int = 3) -> List[Dict]:
+    def query(self, text: str, n: int = 3) -> list[dict]:
         if not self._ready:
             return []
         model = self._get_model()
@@ -332,7 +331,7 @@ class LogicEngine:
     _ce_skipped = False  # True if the NLI model failed to load (bi-encoder-only scoring)
 
     @classmethod
-    def _get_bi_encoder(cls) -> Optional[SentenceTransformer]:
+    def _get_bi_encoder(cls) -> SentenceTransformer | None:
         """Shared BGE bi-encoder, or None when it cannot be loaded (retried on the next call)."""
         if not BGE_AVAILABLE:
             return None
@@ -346,7 +345,7 @@ class LogicEngine:
             return None
 
     @classmethod
-    def _get_ce_model(cls) -> Optional[CrossEncoder]:
+    def _get_ce_model(cls) -> CrossEncoder | None:
         """
         Shared NLI cross-encoder. It is optional: if loading fails or is interrupted we degrade
         to bi-encoder-only scoring and stop retrying (`_ce_skipped`), so the session can report
@@ -364,12 +363,12 @@ class LogicEngine:
             logger.error(f"Cross-encoder failed to load: {e}  Continuing with bi-encoder scoring only.")
         return None
 
-    def __init__(self, db_path, user_id: str, file_id: Optional[str] = None):
+    def __init__(self, db_path, user_id: str, file_id: str | None = None):
         self.db = DBManager(db_path)
         self.user_id = user_id
         self.file_id = file_id  # Save it
-        self.questions: Dict[str, QuestionObj] = {}
-        self.by_difficulty: Dict[str, List[str]] = defaultdict(list)
+        self.questions: dict[str, QuestionObj] = {}
+        self.by_difficulty: dict[str, list[str]] = defaultdict(list)
         self._load_questions()
 
     def _load_questions(self):
@@ -405,7 +404,7 @@ class LogicEngine:
             self.questions[q.id] = q
             self.by_difficulty[q.difficulty.lower()].append(q.id)
 
-    def select_next_question(self, difficulty: str, used_ids: Set[str]) -> Optional[QuestionObj]:
+    def select_next_question(self, difficulty: str, used_ids: set[str]) -> QuestionObj | None:
         candidates = [
             self.questions[qid] for qid in self.by_difficulty.get(difficulty.lower(), []) if qid not in used_ids
         ]
@@ -433,7 +432,7 @@ class LogicEngine:
 
     # ── Stage 3: Cross-encoder NLI ────────────────────────────────────────────
 
-    def _nli_score(self, user_text: str, reference: str) -> Optional[NLIResult]:
+    def _nli_score(self, user_text: str, reference: str) -> NLIResult | None:
         """
         Feed both (reference→user) and (user→reference) to the NLI cross-encoder
         in a single batched predict() call, then apply priority logic:
@@ -508,7 +507,7 @@ class LogicEngine:
     # ── NLI adjustment formula ────────────────────────────────────────────────
 
     @staticmethod
-    def _apply_nli_adjustment(bi_score: float, nli: NLIResult) -> Tuple[float, str]:
+    def _apply_nli_adjustment(bi_score: float, nli: NLIResult) -> tuple[float, str]:
         """
         Adjust the bi-encoder score using cross-encoder NLI probabilities.
 
@@ -651,8 +650,8 @@ class LogicEngine:
         bi_score: float,
         lexical_score: float,
         len_ratio: float,
-        nli: Optional[NLIResult],
-        length_flag: Optional[str] = None,
+        nli: NLIResult | None,
+        length_flag: str | None = None,
     ) -> str:
         """
         Generate specific feedback using all available signals.
@@ -733,7 +732,7 @@ class LogicEngine:
 
 class InterviewSession:
     # Update init to accept file_id
-    def __init__(self, session_id: str, user_id: str, db_path=None, file_id: Optional[str] = None):
+    def __init__(self, session_id: str, user_id: str, db_path=None, file_id: str | None = None):
         self.session_id = session_id
         self.user_id = user_id
         self.file_id = file_id
@@ -741,10 +740,10 @@ class InterviewSession:
         # Pass file_id to the LogicEngine
         self.logic = LogicEngine(db_path or DB_PATH, user_id, file_id)
         self.ctx = InterviewContext()
-        self.used_ids: Set[str] = set()
+        self.used_ids: set[str] = set()
         self.state = InterviewState.INIT
 
-    def start_interview(self) -> Optional[str]:
+    def start_interview(self) -> str | None:
         self.state = InterviewState.IN_PROGRESS
         self.ctx.current_question = self.logic.select_next_question(self.ctx.difficulty_label, self.used_ids)
         if self.ctx.current_question:
@@ -752,7 +751,7 @@ class InterviewSession:
             return self.ctx.current_question.text
         return None
 
-    def evaluate_turn(self, user_text: str) -> Dict:
+    def evaluate_turn(self, user_text: str) -> dict:
         if self.state == InterviewState.TERMINAL:
             return {"error": "Session complete. No more questions available."}
 
@@ -991,7 +990,7 @@ class TerminalInterview:
 
     # ── Feedback display ──────────────────────────────────────────────────────
 
-    def _show_feedback(self, tr: TurnResult, q: QuestionObj, chroma_hits: List[Dict]):
+    def _show_feedback(self, tr: TurnResult, q: QuestionObj, chroma_hits: list[dict]):
         pct = tr.similarity * 100
         colour = "green" if pct >= 65 else "yellow" if pct >= 45 else "red"
         filled = round(30 * tr.similarity)
@@ -1070,7 +1069,7 @@ class TerminalInterview:
 
     # ── Chroma debug panel ────────────────────────────────────────────────────
 
-    def _chroma_panel(self, q: QuestionObj, hits: List[Dict], final_score: float):
+    def _chroma_panel(self, q: QuestionObj, hits: list[dict], final_score: float):
         table = Table(
             "Rank",
             "Chroma score",
@@ -1102,7 +1101,7 @@ class TerminalInterview:
         console.print(table)
         console.print(f"  {verdict}\n")
 
-    def _chroma_plain(self, q: QuestionObj, hits: List[Dict]):
+    def _chroma_plain(self, q: QuestionObj, hits: list[dict]):
         print("\n  Chroma top hits:")
         for i, h in enumerate(hits[:3], 1):
             sym = "✓" if h["question_id"] == q.id else " "
@@ -1248,7 +1247,7 @@ class TerminalInterview:
                 self.session.used_ids.add(nxt.id)
                 continue
 
-            chroma_hits: List[Dict] = []
+            chroma_hits: list[dict] = []
             if self.debug and self.chroma and self.chroma.ready:
                 chroma_hits = self.chroma.query(answer, n=3)
 
@@ -1274,7 +1273,7 @@ class TerminalInterview:
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-def _pick_user(db_path: Path) -> Optional[str]:
+def _pick_user(db_path: Path) -> str | None:
     db = DBManager(str(db_path))
     users = db.list_users()
     if not users:

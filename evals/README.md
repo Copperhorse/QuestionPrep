@@ -17,4 +17,4 @@ Scripts that measure model or prompt quality. They are **not** run by `pytest` o
 Start the server the same way the app does, e.g.
 `llama serve -m ~/models/Sharp-MiniCPM5-2B-Q8_K_M.gguf --port 8080 -ngl 99 --reasoning-budget 4096`.
 
-The pass/fail versions live in `tests/`: `pytest -m gpu` (real scoring models) and `pytest -m llm` (llama smoke test).
+The pass/fail versions live in `tests/`: `pytest -m gpu` (real scoring models).

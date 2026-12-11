@@ -12,7 +12,6 @@ Only orphans can be fixed here (deleted). Re-indexing is `VectorIndexer.index_fi
 
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Dict, List, Set
 
 COLLECTION_NAME = "qa_pairs"
 _PAGE = 1000
@@ -20,11 +19,11 @@ _PAGE = 1000
 
 @dataclass
 class Report:
-    orphan_ids: List[str] = field(default_factory=list)  # Chroma ids to delete
-    orphan_file_ids: Set[str] = field(default_factory=set)  # file_ids (or "" if metadata is missing)
-    unindexed_file_ids: List[str] = field(default_factory=list)
+    orphan_ids: list[str] = field(default_factory=list)  # Chroma ids to delete
+    orphan_file_ids: set[str] = field(default_factory=set)  # file_ids (or "" if metadata is missing)
+    unindexed_file_ids: list[str] = field(default_factory=list)
     chroma_total: int = 0
-    pending_deletions: List[str] = field(default_factory=list)
+    pending_deletions: list[str] = field(default_factory=list)
 
     @property
     def clean(self) -> bool:
@@ -51,9 +50,9 @@ def sqlite_state(db_path: str):
     return all_files, with_questions, pending
 
 
-def chroma_file_ids(collection) -> Dict[str, str]:
+def chroma_file_ids(collection) -> dict[str, str]:
     """{chroma id: file_id ('' when the metadata has none)} for every document."""
-    out: Dict[str, str] = {}
+    out: dict[str, str] = {}
     offset = 0
     while True:
         page = collection.get(include=["metadatas"], limit=_PAGE, offset=offset)

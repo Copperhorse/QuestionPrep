@@ -8,6 +8,5 @@ select = ["E7", "E9", "F"]
 
 [lint.per-file-ignores]
 # Pre-existing, unrelated to the current work; delete these lines when the files are next touched.
-"scripts/legacy/migrate_csv_to_db.py" = ["F841"]
 "packages/qp-voice/src/qp_voice/text_to_speech.py" = ["F401"]
 "evals/eval_mini_pipeline.py" = ["E741"]

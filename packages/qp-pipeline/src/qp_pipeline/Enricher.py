@@ -12,7 +12,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Set, Tuple
+from typing import Any, Optional
 
 import httpx
 import numpy as np
@@ -124,7 +124,7 @@ def _content_words(t: str):
     return {w.lower() for w in re.findall(r"[a-zA-Z]{4,}", t)}
 
 
-def _ensure_dict(value: Any) -> Dict[str, Any]:
+def _ensure_dict(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
     if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
@@ -161,7 +161,7 @@ class AnswerValidator:
         self.bi_encoder = models.get_bi_encoder(bi_model_name)
         self.cross_encoder = models.get_cross_encoder(ce_model_name)
 
-    def validate(self, question: str, answer: str, chunk: str, source_quote: str) -> Tuple[bool, str]:
+    def validate(self, question: str, answer: str, chunk: str, source_quote: str) -> tuple[bool, str]:
         if not answer or not answer.strip():
             return False, "Empty answer"
 
@@ -246,10 +246,10 @@ class AnswerValidator:
         sentences = re.split(r"(?<=[.!?])\s+", text.strip())
         return len([s for s in sentences if len(s) > 5])
 
-    def _content_words(self, text: str) -> Set[str]:
+    def _content_words(self, text: str) -> set[str]:
         return _content_words(text)
 
-    def _structural_check(self, text: str) -> Tuple[bool, int]:
+    def _structural_check(self, text: str) -> tuple[bool, int]:
         count = self._sentence_count(text)
         return (self.MIN_SENTENCES <= count <= self.MAX_SENTENCES), count
 
@@ -278,7 +278,7 @@ class LLMClient:
         api_key: str = "no-key",
         timeout: float = LLM_TIMEOUT_S,
         max_retries: int = LLM_MAX_RETRIES,
-        prompts: Optional[PromptSet] = None,
+        prompts: PromptSet | None = None,
     ):
         self.prompts = prompts or get_prompt_set()  # QP_PROMPT_SET, see prompts.py
         self.client = OpenAI(
@@ -292,7 +292,7 @@ class LLMClient:
     # ---------------- transport ----------------
 
     @staticmethod
-    def _empty_stats() -> Dict[str, float]:
+    def _empty_stats() -> dict[str, float]:
         return {"calls": 0, "seconds": 0.0, "prompt_tokens": 0, "completion_tokens": 0}
 
     def reset_stats(self) -> None:
@@ -356,7 +356,7 @@ class LLMClient:
             )
         return _strip_thinking(choice.message.content or "")
 
-    def _extract_json(self, text: str) -> Dict[str, Any]:
+    def _extract_json(self, text: str) -> dict[str, Any]:
         fenced = re.search(r"```json\s*(\{.*\})\s*```", text, re.DOTALL)
         raw = fenced.group(1) if fenced else text
 
@@ -381,13 +381,13 @@ class LLMClient:
 
     def _call_model(
         self, sys_prompt: str, user_prompt: str, answer_tokens: int = METADATA_ANSWER_TOKENS
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         return self._extract_json(self._chat(sys_prompt, user_prompt, answer_tokens))
 
-    def _deduplicate_candidates(self, candidates: List[Dict]) -> List[Dict]:
-        seen_qs: List[str] = []
-        seen_quotes: List[str] = []
-        unique: List[Dict] = []
+    def _deduplicate_candidates(self, candidates: list[dict]) -> list[dict]:
+        seen_qs: list[str] = []
+        seen_quotes: list[str] = []
+        unique: list[dict] = []
 
         for cand in candidates:
             if not isinstance(cand, dict):
@@ -411,7 +411,7 @@ class LLMClient:
         return unique
 
     @staticmethod
-    def _normalize_tags(tags: List[str]) -> List[str]:
+    def _normalize_tags(tags: list[str]) -> list[str]:
         GENERIC_BLOCKLIST = {" "}
 
         def _to_snake(tag: str) -> str:
@@ -420,7 +420,7 @@ class LLMClient:
             return s.lower()
 
         seen: set = set()
-        result: List[str] = []
+        result: list[str] = []
         for raw in tags:
             if not isinstance(raw, str) or not raw.strip():
                 continue
@@ -433,7 +433,7 @@ class LLMClient:
         return result
 
     @staticmethod
-    def _verify_tags_grounded(tags: List[str], text: str) -> List[str]:
+    def _verify_tags_grounded(tags: list[str], text: str) -> list[str]:
         text_lower = text.lower()
         grounded = []
         for tag in tags:
@@ -443,7 +443,7 @@ class LLMClient:
         return grounded
 
     @staticmethod
-    def _verify_triplets_grounded(triplets: List[Dict], text: str) -> List[Dict]:
+    def _verify_triplets_grounded(triplets: list[dict], text: str) -> list[dict]:
         text_lower = text.lower()
         grounded = []
         for t in triplets:
@@ -461,7 +461,7 @@ class LLMClient:
         context: str,
         estimated_tokens: int = 150,
         content_type: str = "prose",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         if estimated_tokens < MIN_TOKENS_FOR_METADATA:
             return {}
 
@@ -469,7 +469,7 @@ class LLMClient:
         sys_prompt, user_prompt = prompt.system, prompt.user
         return self._call_model(sys_prompt, user_prompt, METADATA_ANSWER_TOKENS)
 
-    def generate_question_candidates(self, chunk: Dict, context_str: str) -> List[Dict]:
+    def generate_question_candidates(self, chunk: dict, context_str: str) -> list[dict]:
         estimated_tokens = chunk.get("estimated_tokens", 150)
         per_diff = get_questions_per_difficulty(estimated_tokens)
         content_type = chunk.get("content_type", "prose")
@@ -478,7 +478,7 @@ class LLMClient:
             return self._generate_combined(chunk, context_str, per_diff, content_type)
 
         difficulty_instructions = self.prompts.difficulty_instructions(content_type)
-        all_candidates: List[Dict] = []
+        all_candidates: list[dict] = []
 
         for difficulty, instruction in difficulty_instructions.items():
             prompt = self.prompts.questions(chunk["content"], context_str, difficulty, instruction, per_diff)
@@ -510,14 +510,14 @@ class LLMClient:
 
         return self._deduplicate_candidates(all_candidates)
 
-    def _generate_combined(self, chunk: Dict, context_str: str, per_diff: int, content_type: str) -> List[Dict]:
+    def _generate_combined(self, chunk: dict, context_str: str, per_diff: int, content_type: str) -> list[dict]:
         """One call returns questions AND answers (prompt sets with combined=True)."""
         prompt = self.prompts.combined_qa(chunk["content"], context_str, per_diff, content_type)
         result = self._call_model(prompt.system, prompt.user, 600 + 350 * per_diff * 3)
         raw = result.get("qa_pairs", [])
         levels = list(self.prompts.difficulty_instructions(content_type))
-        candidates: List[Dict] = []
-        counts: Dict[str, int] = {}
+        candidates: list[dict] = []
+        counts: dict[str, int] = {}
         for item in raw if isinstance(raw, list) else []:
             if not isinstance(item, dict):
                 continue
@@ -540,10 +540,10 @@ class LLMClient:
 class EnrichmentManager:
     def __init__(
         self,
-        db_path: Optional[str] = None,
-        llm: Optional[LLMClient] = None,
+        db_path: str | None = None,
+        llm: LLMClient | None = None,
         validator: Optional["AnswerValidator"] = None,
-        verifier: Optional[Any] = None,
+        verifier: Any | None = None,
         judge: Any = None,
     ):
         """`validator` / `verifier` are anything with `.validate(question, answer, chunk, quote)`.
@@ -573,7 +573,7 @@ class EnrichmentManager:
             self._validator = AnswerValidator()
         return self._validator
 
-    def _process_chunk(self, chunk: Dict, context_str: str) -> Tuple[bool, str]:
+    def _process_chunk(self, chunk: dict, context_str: str) -> tuple[bool, str]:
         """
         Enrich one chunk. Raises LLMUnavailable if the server fails; in that case nothing is
         left behind for the chunk (no rejection rows, no enrichment row), so it stays pending.
@@ -594,7 +594,7 @@ class EnrichmentManager:
                     f"{st['prompt_tokens']}/{st['completion_tokens']}"
                 )
 
-    def _process_chunk_impl(self, chunk: Dict, context_str: str) -> Tuple[bool, str]:
+    def _process_chunk_impl(self, chunk: dict, context_str: str) -> tuple[bool, str]:
         chunk_id = chunk["chunk_id"]
         content = chunk["content"]
         tokens = chunk.get("estimated_tokens", 0)
@@ -625,8 +625,8 @@ class EnrichmentManager:
             return True, meta.get("summary", "")
 
         candidates = self.llm.generate_question_candidates(chunk, context_str)
-        all_valid_qa: List[Dict] = []
-        rejected_qa: List[Dict] = []
+        all_valid_qa: list[dict] = []
+        rejected_qa: list[dict] = []
 
         for i, cand in enumerate(candidates):
             question = cand.get("question", "").strip()
@@ -720,7 +720,7 @@ class EnrichmentManager:
                 verdicts = self.judge.check_many([(c["question"].strip(), c["answer"], content) for c in all_valid_qa])
             except verify.JudgeUnavailable as e:
                 raise LLMUnavailable(str(e)) from e
-            kept: List[Dict] = []
+            kept: list[dict] = []
             for cand, (ok, reason) in zip(all_valid_qa, verdicts):
                 if ok:
                     kept.append(cand)
@@ -750,7 +750,7 @@ class EnrichmentManager:
         self.llm.check_health()  # fail fast, before touching any chunk
 
         chunk_map = {c["chunk_id"]: c["content"] for c in chunks}
-        history: Deque[str] = deque(maxlen=3)
+        history: deque[str] = deque(maxlen=3)
 
         for chunk in chunks:
             ctype = chunk.get("content_type", "prose")
@@ -777,7 +777,7 @@ class EnrichmentManager:
                 history.append(summary)
 
     def run(self) -> None:
-        done: Set[str] = set()
+        done: set[str] = set()
         while True:
             files = self.db.get_pending_files(limit=5, exclude=list(done))
             if not files:

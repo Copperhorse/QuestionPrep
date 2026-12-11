@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module external.system.id="pyproject.toml" type="PYTHON_MODULE" version="4">
+  <component name="NewModuleRootManager">
+    <content url="file://$MODULE_DIR$/packages/qp-pipeline">
+      <sourceFolder url="file://$MODULE_DIR$/packages/qp-pipeline" />
+      <sourceFolder url="file://$MODULE_DIR$/packages/qp-pipeline/src" />
+      <sourceFolder url="file://$MODULE_DIR$/packages/qp-pipeline/src" isTestSource="false" />
+    </content>
+    <orderEntry type="jdk" jdkName="~/Git/QuestionPrep/.venv" jdkType="Python SDK" />
+    <orderEntry type="sourceFolder" forTests="false" />
+    <orderEntry type="module" module-name="qp-core" exported="" />
+  </component>
+</module>

@@ -40,8 +40,7 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["evals", "."]
-addopts = "-ra -m 'not gpu and not llm'"
+addopts = "-ra -m 'not gpu'"
 markers = [
     "gpu: loads the real bge / NLI models (a GPU is recommended, CPU works but is slow)",
-    "llm: needs a running `llama serve` on localhost:8080",
 ]

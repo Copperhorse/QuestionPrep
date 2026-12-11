@@ -6,9 +6,8 @@ Each case pairs a reference answer with a user answer of a known kind; `expected
 human intent, `kind` and `band` (min, max similarity on the 0-1 scale) make it checkable.
 """
 
-from typing import Dict, List
 
-TEST_CASES: List[Dict] = []
+TEST_CASES: list[dict] = []
 
 # ── Domain 1: Self-Attention (Transformers) ─────────────────────────────────
 REF_ATTENTION = (
@@ -459,7 +458,7 @@ TEST_CASES += [
 ]
 
 
-REFERENCES: Dict[str, str] = {
+REFERENCES: dict[str, str] = {
     "Self-Attention": REF_ATTENTION,
     "B-Tree Index": REF_BTREE,
     "TCP Handshake": REF_TCP,

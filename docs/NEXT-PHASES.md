@@ -46,7 +46,7 @@ Apply the patch, run the existing tests, then check each line. Fix failures in a
 | 0.8 | Enrich one fixed PDF with Sharp-MiniCPM5 and with LFM2.5 | compare accepted-question count, rejection reasons, time. Confirm `_extract_json` copes with MiniCPM output. The Enricher prompts say "keep each reasoning step to 5 words", which looks LFM-specific **[I]** |
 | 0.9 | Browser that was logged in before the patch | one 401, then lands on `/login` |
 
-Done when every row passes or has a fix committed. Write the results as a table in `docs/phase1-verification.md`.
+Done when every row passes or has a fix committed.
 
 ---
 
@@ -62,7 +62,7 @@ Order: **2.1 first** (tests protect everything after it). 2.2–2.7 are independ
 - `LogicEngine` scoring test with fake encoders returning fixed vectors/logits; assert labels and thresholds.
 - Move the three script-style files to `evals/` (rename `eval_*.py`), document that they need `llama serve`. Port `FixedLogicEngine`'s cases into unit tests against the real `LogicEngine`, then delete the copy.
 - Markers `@pytest.mark.gpu` and `@pytest.mark.llm`, skipped by default.
-- CI (GitHub Actions): `uv sync`, `ruff check`, `pytest -m "not gpu and not llm"`, `node --check` on `static/js/*.js`.
+- CI (GitHub Actions): `uv sync`, `ruff check`, `pytest`, `node --check` on `static/js/*.js`.
 **Done when** `uv run pytest` is green in under 60 s with no GPU/LLM; CI green; **mutation check**: temporarily remove one ownership check in `main.py` and confirm a test fails.
 
 ### 2.2 Upload validation and duplicate handling — effort M — ⚠ D1

@@ -64,7 +64,7 @@ def create_token(user_id: str, secret: bytes, ttl: int = TOKEN_TTL_SECONDS) -> s
     return f"{signing_input}.{_b64e(sig)}"
 
 
-def verify_token(token: str, secret: bytes) -> Optional[str]:
+def verify_token(token: str, secret: bytes) -> str | None:
     """Return the user_id if the token is valid and unexpired, else None."""
     try:
         head_b64, payload_b64, sig_b64 = token.split(".")

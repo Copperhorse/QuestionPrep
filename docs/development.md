@@ -17,7 +17,6 @@ audio, and the Qwen3-ASR weights if you use voice input (a `Qwen3-ASR-0.6B/` fol
 |---|---|---|
 | `uv run pytest` | ~360 tests in ~40 s: auth, DB, chunking, scoring with fake encoders, API (401 matrix, ownership matrix), uploads, deletion, results, model registry, LLM client against a local HTTP stub, SSE, Node tests | nothing |
 | `uv run pytest -m gpu` | the 34 labelled scoring cases through the real bge + NLI models | cached / downloadable models |
-| `uv run pytest -m llm` | one chat completion against a running server | `llama serve` on :8080 |
 | `node --test tests/js` | front-end logic (also run by pytest) | Node ≥ 20 |
 
 Tests never touch `data/`: `tests/conftest.py` points `QP_DATA_DIR` at a temp directory and swaps in
@@ -30,7 +29,7 @@ example remove an ownership test in `main.py`) and confirm a test fails.
 
 `uv run ruff check .` (rules: syntax errors, undefined names, unused imports/variables; see
 `ruff.toml`). `.github/workflows/ci.yml` runs `uv sync --frozen`, ruff, `node --check` on the JS, and
-`pytest -m "not gpu and not llm"`.
+`pytest`.
 
 ## Evaluations
 
@@ -57,8 +56,6 @@ example remove an ownership test in `main.py`) and confirm a test fails.
   `parents[4]` / `sys.path` edits and ignore `QP_DATA_DIR`; `LLAMA_MODEL` and `scripts/enrichment.sh`
   default to a machine-specific path (Phase 3.1).
 * **SimHash** (k = 3) misses lightly edited documents (about 10 % changed text).
-* **Legacy modules** with no importers: `qp_core.CSVManager` and `qp_core.VectorStore` (the vector
-  store in use is `Embedder.QAVectorStore`). One-off scripts were moved to `scripts/legacy/`.
 * `docling_ocr.py` runs Docling with `AcceleratorDevice.AUTO` regardless of `QP_DEVICE`.
 * Access log lines contain SSE tickets (single-use, 30 s).
 

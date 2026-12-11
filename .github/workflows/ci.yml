@@ -35,5 +35,5 @@ jobs:
             node --check "$f"
           done
 
-      - name: Tests (no GPU, no LLM)
-        run: uv run pytest -m "not gpu and not llm"
+      - name: Tests
+        run: uv run pytest

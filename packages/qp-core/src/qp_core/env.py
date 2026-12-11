@@ -18,15 +18,14 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
 
 logger = logging.getLogger("qp_core.env")
 
 _LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 
 
-def parse_dotenv(text: str) -> Dict[str, str]:
-    out: Dict[str, str] = {}
+def parse_dotenv(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
     for raw in text.splitlines():
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
@@ -42,7 +41,7 @@ def parse_dotenv(text: str) -> Dict[str, str]:
     return out
 
 
-def find_dotenv() -> Optional[Path]:
+def find_dotenv() -> Path | None:
     """QP_ENV_FILE if set, else the first `.env` in the working directory or above, else next to the packages."""
     explicit = os.environ.get("QP_ENV_FILE")
     if explicit:
@@ -55,7 +54,7 @@ def find_dotenv() -> Optional[Path]:
     return None
 
 
-def load_dotenv(path: Optional[Path] = None) -> List[str]:
+def load_dotenv(path: Path | None = None) -> list[str]:
     """Set every variable from the file that is not already set. Returns the names that were set."""
     if os.environ.get("QP_NO_DOTENV", "").strip().lower() in ("1", "true", "yes"):
         return []

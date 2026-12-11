@@ -21,7 +21,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Dict, List, Optional, Set, Tuple
+from typing import Annotated
 
 from fastapi.responses import FileResponse
 
@@ -132,33 +132,33 @@ JWT_SECRET = load_secret(DATA_DIR)
 
 # ---------------- GLOBAL STATE ----------------
 db = DBManager(db_path=str(DB_PATH))
-active_sessions: Dict[str, InterviewSession] = {}
-_session_last_active: Dict[str, float] = {}
-_session_locks: Dict[str, asyncio.Lock] = {}
+active_sessions: dict[str, InterviewSession] = {}
+_session_last_active: dict[str, float] = {}
+_session_locks: dict[str, asyncio.Lock] = {}
 
-_stt: Optional[SpeechToText] = None
-_tts: Optional[TextToSpeech] = None
-_llm_process: Optional[subprocess.Popen] = None
+_stt: SpeechToText | None = None
+_tts: TextToSpeech | None = None
+_llm_process: subprocess.Popen | None = None
 _llama_lock = threading.Lock()  # one start/stop at a time
-_enriching_files: Set[str] = set()
-_ingesting: Set[Tuple[str, str]] = set()  # (user_id, sha256) uploads still being processed
+_enriching_files: set[str] = set()
+_ingesting: set[tuple[str, str]] = set()  # (user_id, sha256) uploads still being processed
 
 _tts_lock = threading.Lock()
 _stt_lock = threading.Lock()
 
 # One queue per open /api/events stream, tagged with the user it belongs to.
-_sse_clients: Dict[asyncio.Queue, str] = {}
+_sse_clients: dict[asyncio.Queue, str] = {}
 # Single-use, short-lived tickets: EventSource cannot send an Authorization header.
 SSE_TICKET_TTL_S = 30
 SSE_MAX_TICKETS_PER_USER = 20
-_sse_tickets: Dict[str, Tuple[str, float]] = {}  # ticket -> (user_id, expires_at)
+_sse_tickets: dict[str, tuple[str, float]] = {}  # ticket -> (user_id, expires_at)
 _sse_ticket_lock = threading.Lock()
 _active_enrichments: int = 0
 _enrichment_lock = threading.Lock()
-_main_loop: Optional[asyncio.AbstractEventLoop] = None
+_main_loop: asyncio.AbstractEventLoop | None = None
 
 
-async def broadcast(message: str, user_id: Optional[str] = None) -> None:
+async def broadcast(message: str, user_id: str | None = None) -> None:
     """
     Send a status line to open event streams.
     user_id=None  -> system line: every authenticated stream. It must not contain file names,
@@ -177,7 +177,7 @@ async def broadcast(message: str, user_id: Optional[str] = None) -> None:
         _sse_clients.pop(q, None)
 
 
-def emit(message: str, user_id: Optional[str] = None) -> None:
+def emit(message: str, user_id: str | None = None) -> None:
     if _main_loop and _main_loop.is_running():
         asyncio.run_coroutine_threadsafe(broadcast(message, user_id), _main_loop)
     else:
@@ -198,7 +198,7 @@ def _issue_sse_ticket(user_id: str) -> str:
     return ticket
 
 
-def _redeem_sse_ticket(ticket: str) -> Optional[str]:
+def _redeem_sse_ticket(ticket: str) -> str | None:
     """Return the ticket's user and burn it (single use), or None if unknown / expired."""
     with _sse_ticket_lock:
         entry = _sse_tickets.pop(ticket, None)
@@ -303,7 +303,7 @@ def _stop_own_llama() -> None:
     _llm_process = None
 
 
-def _build_llama_cmd() -> List[str]:
+def _build_llama_cmd() -> list[str]:
     cmd = [
         *LLAMA_CMD,
         "-m",
@@ -495,7 +495,7 @@ class GenerateRequest(BaseModel):
 
 class StartInterviewRequest(BaseModel):
     # The user comes from the auth token. A legacy `user_id` in the body is ignored.
-    file_id: Optional[str] = None
+    file_id: str | None = None
 
 
 class TTSRequest(BaseModel):
@@ -534,7 +534,7 @@ def _require_self(path_user_id: str, current_user: str) -> None:
         raise HTTPException(403, "You can only modify your own account")
 
 
-def _require_file_owner(user_id: str, file_id: str) -> Dict:
+def _require_file_owner(user_id: str, file_id: str) -> dict:
     """Return the file row if it belongs to the user, else 404 (no existence leak)."""
     for f in db.get_files_for_user(user_id):
         if f.get("file_id") == file_id:
@@ -556,7 +556,7 @@ def _get_owned_session(session_id: str, user_id: str) -> InterviewSession:
 HISTORY_FORMAT_VERSION = 1
 
 
-def _session_record(session: InterviewSession) -> Dict:
+def _session_record(session: InterviewSession) -> dict:
     """Everything worth keeping about a session, in the shape session_results stores."""
     history = session.ctx.history
     average = sum(r.similarity for r in history) / len(history) if history else 0.0
@@ -601,7 +601,7 @@ def _persist_session(session: InterviewSession) -> bool:
         return False
 
 
-def _summary_from_record(record: Dict) -> Dict:
+def _summary_from_record(record: dict) -> dict:
     """The /summary response, built from a stored (or freshly built) session record."""
     if "history" in record:  # as returned by DBManager.get_session_result
         payload = record["history"]
@@ -626,7 +626,7 @@ def _summary_from_record(record: Dict) -> Dict:
 # ==========================================
 
 
-def _delete_file_everywhere(file_id: str, indexer=None) -> Optional[str]:
+def _delete_file_everywhere(file_id: str, indexer=None) -> str | None:
     """
     Remove a file's embeddings, then its SQLite rows. Chroma goes first so a failure leaves the
     DB rows in place (and the file recorded in `pending_deletions`) instead of orphan embeddings
@@ -664,7 +664,7 @@ def _retry_pending_deletions() -> int:
     return done
 
 
-def _partial_delete_response(message: str, deleted: List[str], failed: List[str]):
+def _partial_delete_response(message: str, deleted: list[str], failed: list[str]):
     return JSONResponse(
         {"status": "partial", "detail": message, "deleted": deleted, "failed": failed},
         status_code=207,
@@ -676,7 +676,7 @@ def _partial_delete_response(message: str, deleted: List[str], failed: List[str]
 # ==========================================
 
 
-def run_ingestion_task(temp_path: Path, user_id: str, sha256: Optional[str] = None):
+def run_ingestion_task(temp_path: Path, user_id: str, sha256: str | None = None):
     fname = temp_path.name.split("_", 1)[-1]
     emit(f"[INFO] ingest: ▶ Ingesting {fname}…", user_id)
     try:
@@ -857,8 +857,8 @@ def delete_user_account(user_id: str, current_user: CurrentUser):
     _require_self(user_id, current_user)
 
     # Remove the user's files (and embeddings) unless another account shares them.
-    deleted: List[str] = []
-    failed: List[str] = []
+    deleted: list[str] = []
+    failed: list[str] = []
     try:
         indexer = VectorIndexer()
     except Exception as e:
@@ -1033,8 +1033,8 @@ def delete_all_user_files(user_id: str, current_user: CurrentUser):
         logger.warning(f"Chroma unavailable during bulk delete: {e}")
         indexer = None
 
-    deleted: List[str] = []
-    failed: List[str] = []
+    deleted: list[str] = []
+    failed: list[str] = []
     for f in db.get_files_for_user(user_id):
         fid = f.get("file_id") or f.get("id")
         if fid:
@@ -1271,7 +1271,7 @@ async def create_event_ticket(request: Request, current_user: CurrentUser):
 
 
 @app.get("/api/events")
-async def sse_events(request: Request, ticket: Optional[str] = None):
+async def sse_events(request: Request, ticket: str | None = None):
     """Status stream. Needs a ticket from POST /api/events/ticket (or a normal bearer token)."""
     user_id = _redeem_sse_ticket(ticket) if ticket else None
     if user_id and not await run_in_threadpool(db.get_user_by_id, user_id):

@@ -16,7 +16,6 @@ Fixes applied:
 
 import logging
 import re
-from typing import Dict, List
 
 from openai import OpenAI
 
@@ -54,7 +53,7 @@ Recently, a service called Google Dataset Search [26] was launched for searching
 
 
 # ========================= PASS 1: QUESTION + QUOTE GENERATION =========================
-def generate_question_candidates(chunk_content: str) -> List[Dict]:
+def generate_question_candidates(chunk_content: str) -> list[dict]:
     per_diff = 2
     difficulties = {
         "Easy": "factual recall — ask about specific definitions, names, or stated facts",

@@ -4,7 +4,7 @@ Runtime state lives in `data/` (git-ignored, see [data/README.md](../data/README
 
 ## SQLite: `data/rag_staging.db`
 
-Created and migrated by `qp_core.DBManager` on start (`CREATE IF NOT EXISTS` + additive `ALTER`s).
+Created and migrated by `qp_core.db.schema.init_schema` (via `DBManager`) on start (`CREATE IF NOT EXISTS` + additive `ALTER`s).
 WAL mode, foreign keys on.
 
 | Table | Purpose | Key columns |

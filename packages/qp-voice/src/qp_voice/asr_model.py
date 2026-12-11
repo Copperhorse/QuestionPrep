@@ -14,13 +14,13 @@ Nothing here imports torch or transformers, so it is cheap to test.
 
 import os
 from pathlib import Path
-from typing import List, Mapping, Optional, Tuple
+from collections.abc import Mapping
 
 ASR_REPO_ID = "Qwen/Qwen3-ASR-0.6B"
 ASR_FOLDER_NAME = "Qwen3-ASR-0.6B"
 
 
-def _repository_root() -> Optional[Path]:
+def _repository_root() -> Path | None:
     for folder in Path(__file__).resolve().parents:
         if (folder / "pyproject.toml").is_file() and (folder / "packages").is_dir():
             return folder
@@ -28,8 +28,8 @@ def _repository_root() -> Optional[Path]:
 
 
 def resolve_asr_model(
-    env: Optional[Mapping[str, str]] = None, cwd: Optional[Path] = None, root: Optional[Path] = None
-) -> Tuple[str, List[str]]:
+    env: Mapping[str, str] | None = None, cwd: Path | None = None, root: Path | None = None
+) -> tuple[str, list[str]]:
     """(folder or repo id to pass to from_pretrained, the local folders that were checked)."""
     env = os.environ if env is None else env
     explicit = env.get("QP_ASR_MODEL", "").strip()
@@ -42,7 +42,7 @@ def resolve_asr_model(
         raise FileNotFoundError(
             f"QP_ASR_MODEL={explicit!r} is neither an existing folder nor a Hugging Face repo id ('organisation/name')."
         )
-    tried: List[str] = []
+    tried: list[str] = []
     for base in (cwd or Path.cwd(), root or _repository_root()):
         if base is None:
             continue
@@ -53,7 +53,7 @@ def resolve_asr_model(
     return ASR_REPO_ID, tried
 
 
-def load_error_message(model_id: str, tried: List[str], cause: Exception) -> str:
+def load_error_message(model_id: str, tried: list[str], cause: Exception) -> str:
     where = "; ".join(tried) if tried else "no local folder"
     return (
         f"Could not load the speech model '{model_id}' ({type(cause).__name__}: {cause}). "

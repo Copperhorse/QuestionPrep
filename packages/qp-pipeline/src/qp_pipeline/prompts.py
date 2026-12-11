@@ -16,7 +16,6 @@ evals/eval_enrichment.py (see evals/report.md). `baseline` reproduces the origin
 
 import os
 from dataclasses import dataclass
-from typing import Dict
 
 DEFLECTION_SENTINEL = "NOT_ENOUGH_INFORMATION"
 
@@ -85,7 +84,7 @@ class PromptSet:
 
     # ---- stage 2: question candidates
 
-    def difficulty_instructions(self, content_type: str) -> Dict[str, str]:
+    def difficulty_instructions(self, content_type: str) -> dict[str, str]:
         if content_type == "math":
             return {
                 "Easy": "definition or notation — ask what a symbol, term, or operator means",
@@ -208,7 +207,7 @@ class GroundedPrompts(NoHintPrompts):
     question_rules = _GROUNDED_QUESTION_RULES
     answer_rules = _GROUNDED_ANSWER_RULES
 
-    def difficulty_instructions(self, content_type: str) -> Dict[str, str]:
+    def difficulty_instructions(self, content_type: str) -> dict[str, str]:
         if content_type == "math":
             return super().difficulty_instructions(content_type)
         return dict(_GROUNDED_DIFFICULTY)
@@ -391,7 +390,7 @@ class BloomFewShotPrompts(FewShotPrompts):
     question_rules = _BLOOM_QUESTION_RULES
     answer_rules = _BLOOM_ANSWER_RULES
 
-    def difficulty_instructions(self, content_type: str) -> Dict[str, str]:
+    def difficulty_instructions(self, content_type: str) -> dict[str, str]:
         if content_type == "math":
             return super().difficulty_instructions(content_type)
         return dict(_BLOOM_DIFFICULTY)
@@ -425,7 +424,7 @@ BAD: The light-dependent reactions are more important because they power the who
 
 # ---------------------------------------------------------------------------- registry
 
-PROMPT_SETS: Dict[str, PromptSet] = {
+PROMPT_SETS: dict[str, PromptSet] = {
     p.name: p
     for p in (
         PromptSet(),

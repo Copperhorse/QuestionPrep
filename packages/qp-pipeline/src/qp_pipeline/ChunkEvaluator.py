@@ -5,7 +5,7 @@ ChunkEvaluator.py
 
 import logging
 import re
-from typing import Any, Dict, List, Set
+from typing import Any
 
 
 class ChunkEvaluator:
@@ -15,7 +15,7 @@ class ChunkEvaluator:
     """
 
     def __init__(self, log_level=logging.INFO):
-        self.metadata_excludes: Set[str] = {
+        self.metadata_excludes: set[str] = {
             "table of contents",
             "contents",
             "references",
@@ -67,7 +67,7 @@ class ChunkEvaluator:
         alpha = sum(1 for c in text if c.isalpha())
         return alpha / max(1, len(text))
 
-    def _is_useful_table(self, text: str, metadata: Dict[str, Any]) -> bool:
+    def _is_useful_table(self, text: str, metadata: dict[str, Any]) -> bool:
         lines = text.split("\n")
         table_rows = sum(1 for line in lines if "|" in line)
         header = (metadata.get("section_header") or "").lower()
@@ -85,7 +85,7 @@ class ChunkEvaluator:
         toc_keywords = "table of contents" in text_lower[:400]
         return toc_patterns > 3 or toc_keywords
 
-    def evaluate_chunk(self, content: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
+    def evaluate_chunk(self, content: str, metadata: dict[str, Any]) -> dict[str, Any]:
         text = (content or "").strip()
         text_lower = text.lower()
 
@@ -128,7 +128,7 @@ class ChunkEvaluator:
         quality_score = self._calculate_quality_score(text, metadata, alpha_ratio)
         return self._result(True, "OK", "main_content", quality_score)
 
-    def _result(self, should_use: bool, reason: str, c_type: str, score: float) -> Dict[str, Any]:
+    def _result(self, should_use: bool, reason: str, c_type: str, score: float) -> dict[str, Any]:
         if not should_use:
             self.logger.debug(f"Excluded: {reason}")
         return {
@@ -138,7 +138,7 @@ class ChunkEvaluator:
             "quality_score": score,
         }
 
-    def _calculate_quality_score(self, text: str, metadata: Dict[str, Any], alpha_ratio: float) -> float:
+    def _calculate_quality_score(self, text: str, metadata: dict[str, Any], alpha_ratio: float) -> float:
         score = 50
         text_len = len(text)
 
@@ -159,7 +159,7 @@ class ChunkEvaluator:
 
         return float(min(100, score))
 
-    def evaluate_chunks(self, chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def evaluate_chunks(self, chunks: list[dict[str, Any]]) -> dict[str, Any]:
         self.logger.info(f"Evaluating {len(chunks)} chunks...")
 
         total = len(chunks)
@@ -201,7 +201,7 @@ class ChunkEvaluator:
 
     # B06: filter_chunks was nested inside evaluate_chunks (indented 8 spaces).
     # It is now a proper instance method at the class level (indented 4 spaces).
-    def filter_chunks(self, chunks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def filter_chunks(self, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Return only the chunks that pass evaluation."""
         stats = self.evaluate_chunks(chunks)
         return [c for c in stats["evaluated_chunks"] if c["evaluation"]["should_use"]]

@@ -35,8 +35,8 @@ class IngestResult:
     """Outcome of ingest(). `status` is one of ok | duplicate | failed."""
 
     status: Literal["ok", "duplicate", "failed"]
-    file_id: Optional[str] = None  # set when status == "ok"
-    duplicate_of: Optional[str] = None  # set when status == "duplicate"
+    file_id: str | None = None  # set when status == "ok"
+    duplicate_of: str | None = None  # set when status == "duplicate"
     message: str = ""
 
     @property
@@ -53,7 +53,7 @@ def ingest(
     id_generator,
     simhash_handler,
     on_duplicate: Literal["ask", "skip"] = "ask",
-    sha256: Optional[str] = None,
+    sha256: str | None = None,
 ) -> IngestResult:
     """
     Ingest a PDF file through the full pipeline.

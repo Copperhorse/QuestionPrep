@@ -5,7 +5,6 @@ Handles UUID generation for files and chunks
 
 import logging
 import uuid
-from typing import List
 
 
 class IDGenerator:
@@ -28,7 +27,7 @@ class IDGenerator:
         self.logger.debug(f"Generated file ID: {file_id}")
         return file_id
 
-    def generate_chunk_ids(self, num_chunks: int) -> List[str]:
+    def generate_chunk_ids(self, num_chunks: int) -> list[str]:
         """Generate multiple UUIDs for chunks."""
         chunk_ids = [str(uuid.uuid4()) for _ in range(num_chunks)]
         self.logger.debug(f"Generated {num_chunks} chunk IDs")

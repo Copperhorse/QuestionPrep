@@ -22,7 +22,8 @@ module is cheap. QP_PRELOAD=1 (see `preload_in_background`) warms everything at 
 import logging
 import os
 import threading
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
+from collections.abc import Callable
 
 from qp_core.device import get_device
 
@@ -31,12 +32,12 @@ logger = logging.getLogger(__name__)
 BI_ENCODER_NAME = "BAAI/bge-small-en-v1.5"
 CROSS_ENCODER_NAME = "cross-encoder/nli-deberta-v3-xsmall"
 
-_Key = Tuple[str, str, str]  # (kind, model name, device)
+_Key = tuple[str, str, str]  # (kind, model name, device)
 
-_cache: Dict[_Key, Any] = {}
-_key_locks: Dict[_Key, threading.Lock] = {}
+_cache: dict[_Key, Any] = {}
+_key_locks: dict[_Key, threading.Lock] = {}
 _registry_lock = threading.Lock()
-_load_counts: Dict[_Key, int] = {}  # how many times each model was really constructed
+_load_counts: dict[_Key, int] = {}  # how many times each model was really constructed
 
 
 class SharedModel:
@@ -144,7 +145,7 @@ def get_docling_converter() -> SerializedConverter:
 # ---------------------------------------------------------------- introspection
 
 
-def loaded_models() -> List[Dict[str, Any]]:
+def loaded_models() -> list[dict[str, Any]]:
     """What is in memory right now (for /api/status and tests)."""
     return [
         {"kind": kind, "name": name, "device": device, "loads": _load_counts.get((kind, name, device), 1)}
@@ -152,7 +153,7 @@ def loaded_models() -> List[Dict[str, Any]]:
     ]
 
 
-def load_count(kind: str, name: Optional[str] = None) -> int:
+def load_count(kind: str, name: str | None = None) -> int:
     """Times a model of `kind` (optionally a specific name) was actually constructed."""
     return sum(n for (k, nm, _), n in _load_counts.items() if k == kind and name in (None, nm))
 

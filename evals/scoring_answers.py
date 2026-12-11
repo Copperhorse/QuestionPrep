@@ -20,9 +20,8 @@ questions are all from one paper. To add real answers, append (kind, grade, text
 Split: 5 of the 16 questions are HELD_OUT. Calibrate on the other 11; look at the held-out ones only at the end.
 """
 
-from typing import Dict, List, Tuple
 
-QUESTIONS: List[Dict] = [
+QUESTIONS: list[dict] = [
     {
         "id": "q01",
         "chunk": 6,
@@ -139,7 +138,7 @@ QUESTIONS: List[Dict] = [
 
 HELD_OUT = {"q04", "q08", "q11", "q14", "q16"}
 
-ANSWERS: Dict[str, List[Tuple[str, int, str]]] = {
+ANSWERS: dict[str, list[tuple[str, int, str]]] = {
     "q01": [
         ("concise", 3, "It stops each position from seeing later positions, so predictions only use earlier outputs."),
         (
@@ -470,10 +469,10 @@ ANSWERS: Dict[str, List[Tuple[str, int, str]]] = {
     ],
 }
 
-HUMAN_ANSWERS: Dict[str, List[Tuple[str, int, str]]] = {}  # same shape as ANSWERS; real answers go here
+HUMAN_ANSWERS: dict[str, list[tuple[str, int, str]]] = {}  # same shape as ANSWERS; real answers go here
 
 
-def cases() -> List[Dict]:
+def cases() -> list[dict]:
     """One dict per labelled answer: question fields plus kind, grade, answer, words, source, split."""
     out = []
     for q in QUESTIONS:
