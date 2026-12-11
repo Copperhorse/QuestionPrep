@@ -1,6 +1,6 @@
 import marimo
 
-__generated_with = "0.22.4"
+__generated_with = "0.25.0"
 app = marimo.App(width="full", auto_download=["ipynb"])
 
 
@@ -16,7 +16,7 @@ def _():
     import sqlalchemy
 
     DATABASE_URL = (
-        "sqlite:////home/copper/Desktop/Project/QuestionPrep/data/rag_staging.db"
+        "sqlite://///home/copper/Git/QuestionPrep/data/rag_staging.db"
     )
     engine = sqlalchemy.create_engine(DATABASE_URL)
     return (engine,)
@@ -28,7 +28,7 @@ def _(engine, files, mo):
         f"""
         Select * FROm files
         """,
-        engine=engine,
+        engine=engine
     )
     return
 
@@ -42,7 +42,7 @@ def _(chunks, engine, mo):
         FROM
             chunks
         """,
-        engine=engine,
+        engine=engine
     )
     return
 
@@ -56,7 +56,7 @@ def _(chunk_enrichments, engine, mo):
         FROM
             chunk_enrichments
         """,
-        engine=engine,
+        engine=engine
     )
     return
 
@@ -70,7 +70,7 @@ def _(chunk_questions, engine, mo):
         WHERE question_text LIKE '%space complexity of EXPANDER%O(1) per node%'
            OR question_text LIKE '%data collection relate to the challenges in machine learning applications%';
         """,
-        engine=engine,
+        engine=engine
     )
     return
 
@@ -100,18 +100,18 @@ def _(chunk_enrichments, chunk_questions, chunks, engine, mo):
         WHERE c.should_use = 1 
         ORDER by e.processed_at DESC
         """,
-        engine=engine,
+        engine=engine
     )
     return
 
 
 @app.cell
-def _(chunk_rejections, engine, mo):
+def _(chunk_questions, engine, mo):
     _df = mo.sql(
         f"""
-        SELECT * FROM chunk_rejections
+        SELECT * FROM chunk_questions
         """,
-        engine=engine,
+        engine=engine
     )
     return
 

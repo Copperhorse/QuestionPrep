@@ -10,7 +10,7 @@
             href="https://fonts.googleapis.com/css2?family=Cormorant:ital,wght@0,300;0,400;1,300;1,400&family=Inter:wght@400;500;600&family=Lora:ital,wght@0,400;0,500;1,400;1,500&display=swap"
             rel="stylesheet"
         />
-        <link rel="stylesheet" href="/static/css/styles.css" />
+        <link rel="stylesheet" href="/static/css/styles.css?v={{ asset_v }}" />
 
         <script src="/static/js/ort.min.js"></script>
         <script>
@@ -19,7 +19,7 @@
                 ort.env.wasm.numThreads = 1;
             }
         </script>
-        <script src="/static/js/tcn-stress-detector.js"></script>
+        <script src="/static/js/tcn-stress-detector.js?v={{ asset_v }}"></script>
     </head>
     <body>
         <nav class="site-nav">
@@ -127,7 +127,7 @@
             </div>
         </section>
 
-        <script src="/static/js/interview.js"></script>
+        <script src="/static/js/interview.js?v={{ asset_v }}"></script>
 
         <script type="module">
             import AudioMotionAnalyzer from "https://unpkg.com/audiomotion-analyzer?module";

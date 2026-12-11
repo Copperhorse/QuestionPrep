@@ -1,7 +1,7 @@
 [project]
 name = "questionprep"
 version = "0.1.0"
-description = "Add your description here"
+description = "Interview practice generated from your own documents (local LLM, voice, stress detection)"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -29,3 +29,18 @@ qp-core = { workspace = true }
 qp-pipeline = { workspace = true }
 qp-voice = { workspace = true }
 qp_notebooks = { workspace = true}
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27",
+    "pytest>=8.3",
+    "ruff>=0.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["evals", "."]
+addopts = "-ra -m 'not gpu'"
+markers = [
+    "gpu: loads the real bge / NLI models (a GPU is recommended, CPU works but is slow)",
+]

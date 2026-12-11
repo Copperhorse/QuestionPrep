@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module external.system.id="pyproject.toml" type="PYTHON_MODULE" version="4">
+  <component name="NewModuleRootManager">
+    <content url="file://$MODULE_DIR$">
+      <excludeFolder url="file://$MODULE_DIR$/.venv" />
+    </content>
+    <orderEntry type="sourceFolder" forTests="false" />
+    <orderEntry type="module" module-name="qp-notebooks" exported="" />
+    <orderEntry type="module" module-name="qp-core" exported="" />
+    <orderEntry type="module" module-name="qp-pipeline" exported="" />
+    <orderEntry type="module" module-name="qp-voice" exported="" />
+    <orderEntry type="jdk" jdkName="~/Git/QuestionPrep/.venv" jdkType="Python SDK" />
+  </component>
+  <component name="PackageRequirementsSettings" />
+  <component name="ReSTService" />
+</module>

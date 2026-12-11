@@ -10,7 +10,7 @@
             href="https://fonts.googleapis.com/css2?family=Cormorant:ital,wght@0,300;0,400;1,300;1,400&family=Inter:wght@400;500;600&family=Lora:ital,wght@0,400;0,500;1,400;1,500&display=swap"
             rel="stylesheet"
         />
-        <link rel="stylesheet" href="/static/css/styles.css" />
+        <link rel="stylesheet" href="/static/css/styles.css?v={{ asset_v }}" />
     </head>
     <body
         style="
@@ -64,7 +64,7 @@
 
                 <form id="login-form">
                     <div class="form-group">
-                        <label for="login-username">
+                        <label for="login-email">
                             <span
                                 style="
                                     display: flex;
@@ -73,17 +73,18 @@
                                 "
                             >
                                 <i
-                                    data-lucide="user"
+                                    data-lucide="mail"
                                     style="width: 13px; height: 13px"
                                 ></i>
-                                Username
+                                Email
                             </span>
                         </label>
                         <input
-                            type="text"
-                            id="login-username"
+                            type="email"
+                            id="login-email"
+                            autocomplete="email"
                             class="form-control"
-                            placeholder="Your username"
+                            placeholder="you@example.com"
                             required
                         />
                     </div>
@@ -296,7 +297,7 @@
         </script>
 
         <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
-        <script src="/static/js/app.js"></script>
+        <script src="/static/js/app.js?v={{ asset_v }}"></script>
         <script>
             lucide.createIcons();
         </script>

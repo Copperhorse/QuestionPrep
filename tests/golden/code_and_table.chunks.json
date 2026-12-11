@@ -1,0 +1,35 @@
+[
+  {
+    "content": "A stack is a last-in first-out collection. Pushing adds an element to the top and popping removes the most recently added element, so both operations run in constant time.",
+    "metadata": {
+      "section_header": "Stack",
+      "parent_section": "Data structures",
+      "top_header": "Data structures",
+      "content_type": "prose"
+    },
+    "estimated_tokens": 42,
+    "chunk_index": 0
+  },
+  {
+    "content": "```python\nclass Stack:\n    def __init__(self):\n        self.items = []\n\n    def push(self, item):\n        self.items.append(item)\n```",
+    "metadata": {
+      "section_header": "Stack",
+      "parent_section": "Data structures",
+      "top_header": "Data structures",
+      "content_type": "code"
+    },
+    "estimated_tokens": 33,
+    "chunk_index": 1
+  },
+  {
+    "content": "| Operation | Stack | Queue |\n|-----------|-------|-------|\n| push      | O(1)  | O(1)  |\n| pop       | O(1)  | O(1)  |\n| peek      | O(1)  | O(1)  |\n",
+    "metadata": {
+      "section_header": "Complexity",
+      "parent_section": "Data structures",
+      "top_header": "Data structures",
+      "content_type": "table"
+    },
+    "estimated_tokens": 37,
+    "chunk_index": 2
+  }
+]

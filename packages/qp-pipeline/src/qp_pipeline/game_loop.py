@@ -8,14 +8,14 @@ import json
 import logging
 import os
 import random
+import re
 import sys
-import threading
 import uuid
 from collections import defaultdict  # You can move this import to the top of the file
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum, auto
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from rapidfuzz import fuzz
@@ -25,6 +25,7 @@ project_root = current_file.parents[4]
 if str(project_root) not in sys.path:
     sys.path.append(str(project_root))
 
+from qp_core import models
 from qp_core.DBManager import DBManager
 
 try:
@@ -36,7 +37,7 @@ except ImportError:
     BGE_AVAILABLE = False
 
 try:
-    from huggingface_hub import snapshot_download, try_to_load_from_cache
+    from huggingface_hub import try_to_load_from_cache
 
     HF_HUB_AVAILABLE = True
 except ImportError:
@@ -87,13 +88,55 @@ QUOTE_MIN_CHARS = 40  # require substantive quotes
 NEUTRAL_FLOOR: float = float(os.environ.get("SCORING_NEUTRAL_FLOOR", "0.35"))
 MIN_LEXICAL_WORDS = 4  # answers shorter than this cannot pass via lexical alone
 
-# Length-ratio guard — flags suspicious answer lengths for penalty/override
-LENGTH_RATIO_MIN = 0.85  # below this → likely cutoff / incomplete
-LENGTH_RATIO_MAX = 1.50  # above this → likely rambling / hallucination
+# Length guard — flags suspicious answer lengths for penalty/override.
+# The ratio checks only mean something against a reference long enough to set an expectation. The pipeline's
+# generated references are often 10-20 words, where a correct answer may be a few words or several times longer
+# (see evals/scoring_report.md), so there they are skipped and only a real cut-off or extreme length is flagged.
+LENGTH_CHECK_MIN_REF_WORDS = 40  # the ratio checks below apply only to references at least this long
+LENGTH_RATIO_MIN = 0.85  # long references: below this → likely cutoff / incomplete
+LENGTH_RATIO_MAX = 1.50  # long references: above this → likely rambling / hallucination
+RAMBLING_MIN_WORDS = 90  # short references: only an answer at least this long is flagged as rambling
+CUTOFF_PENALTY = 0.50  # similarity multiplier for an answer that stops mid-sentence
+
+# Difficulty adaptation (InterviewSession.evaluate_turn): EMA of the score, then two thresholds
+DIFFICULTY_ALPHA = 0.3
+DIFFICULTY_HARD_ABOVE = 0.75
+DIFFICULTY_EASY_BELOW = 0.35
 # ── Logging ──────────────────────────────────────────────────────────────────
 
 
 logger = logging.getLogger("GameLoop")
+
+
+_DANGLING = frozenset(
+    "a an the of to in on at by for with from into onto over as and or but nor that which who whose whom than then so if "
+    "when while because although is are was were be been being has have had can could will would shall should may might "
+    "must do does did not no this these those their its our your".split()
+)
+_SUBORDINATORS = frozenset("before after until when if that because while since unless although once whether".split())
+_PRONOUNS = frozenset("it its them they he she we you".split())
+_TERMINAL = ".!?…\"')]”’"
+
+
+def _looks_cut_off(text: str, reference: str = "") -> bool:
+    """True when the answer stops mid-sentence: no closing punctuation and it ends on a function word
+    ("... sends an"), on a pronoun after a subordinator ("... before it"), or on a truncated word that starts a
+    longer word of the reference ("... passed through a soft"). Short but complete answers are not cut off."""
+    t = text.strip()
+    if not t or t[-1] in _TERMINAL:
+        return False
+    words = re.findall(r"[A-Za-z']+", t.lower())
+    if not words:
+        return False
+    last = words[-1]
+    if last in _DANGLING:
+        return True
+    if len(words) >= 2 and last in _PRONOUNS and words[-2] in _SUBORDINATORS:
+        return True
+    ref_words = set(re.findall(r"[A-Za-z']+", reference.lower()))
+    return (
+        len(last) >= 3 and last not in ref_words and any(w.startswith(last) and len(w) > len(last) for w in ref_words)
+    )
 
 
 def _quote_is_grounded(quote: str, content: str) -> tuple[bool, str]:
@@ -135,7 +178,7 @@ class QuestionObj:
     answer: str
     type: str
     difficulty: str
-    tags: List[str]
+    tags: list[str]
 
 
 @dataclass
@@ -176,13 +219,18 @@ class TurnResult:
     confidence: float  # = similarity (kept for API compatibility)
     feedback: str
     grader: str = "lexical"
-    nli: Optional[NLIResult] = None  # None when CE wasn't run
+    nli: NLIResult | None = None  # None when CE wasn't run
+    # Filled in by LogicEngine.analyze_response / InterviewSession.evaluate_turn so a finished
+    # session can be stored and shown later without the question bank.
+    question_text: str = ""
+    reference_answer: str = ""
+    timestamp: str = ""
 
 
 @dataclass
 class InterviewContext:
-    current_question: Optional[QuestionObj] = None
-    history: List[TurnResult] = field(default_factory=list)
+    current_question: QuestionObj | None = None
+    history: list[TurnResult] = field(default_factory=list)
     difficulty_score: float = 0.5
     difficulty_label: str = "Medium"
 
@@ -197,7 +245,7 @@ class ChromaVerifier:
 
     def __init__(self, persist_directory: str = str(CHROMA_DIR)):
         self._collection = None
-        self._model: Optional[SentenceTransformer] = None
+        self._model: SentenceTransformer | None = None
         self._ready = False
         if not CHROMA_AVAILABLE or not Path(persist_directory).exists():
             return
@@ -205,8 +253,8 @@ class ChromaVerifier:
             client = chromadb.PersistentClient(path=persist_directory)
             self._collection = client.get_collection(self.COLLECTION)
             self._ready = self._collection.count() > 0
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"Chroma collection unavailable: {e}")
 
     @property
     def ready(self) -> bool:
@@ -220,17 +268,14 @@ class ChromaVerifier:
         except Exception:
             return 0
 
-    def _get_model(self) -> Optional[SentenceTransformer]:
+    def _get_model(self) -> SentenceTransformer | None:
         if not BGE_AVAILABLE:
             return None
         if self._model is None:
-            try:
-                self._model = SentenceTransformer(BGE_MODEL, local_files_only=True)
-            except Exception:
-                self._model = SentenceTransformer(BGE_MODEL)
+            self._model = models.get_bi_encoder(BGE_MODEL)
         return self._model
 
-    def query(self, text: str, n: int = 3) -> List[Dict]:
+    def query(self, text: str, n: int = 3) -> list[dict]:
         if not self._ready:
             return []
         model = self._get_model()
@@ -281,114 +326,49 @@ class LogicEngine:
     (i.e., all concurrent interview sessions) so each model is only loaded once.
     """
 
-    # ── Bi-encoder (stage 2) ──────────────────────────────────────────────────
-    _bi_encoder: Optional[SentenceTransformer] = None
-    _bi_lock = threading.Lock()
-    _bi_loaded = False
-
-    # ── Cross-encoder NLI (stage 3) ───────────────────────────────────────────
-    _ce_model: Optional[CrossEncoder] = None
-    _ce_lock = threading.Lock()
-    _ce_loaded = False
-    _ce_skipped = False  # True if download was interrupted or failed
+    # The models themselves live in qp_core.models and are shared with the enrichment validator
+    # and the vector indexer; this class only keeps the "cross-encoder is optional" flag.
+    _ce_skipped = False  # True if the NLI model failed to load (bi-encoder-only scoring)
 
     @classmethod
-    def _get_bi_encoder(cls) -> Optional[SentenceTransformer]:
-        """
-        Lazy-load BGE exactly once, thread-safely.
-
-        _bi_loaded is only set True when the model is fully loaded.
-        If interrupted (Ctrl+C) or download fails, it stays False so the
-        next call retries rather than returning a None model silently.
-        """
-        if not cls._bi_loaded:
-            with cls._bi_lock:
-                if not cls._bi_loaded:
-                    if BGE_AVAILABLE:
-                        try:
-                            logger.info(f"Loading bi-encoder: {BGE_MODEL}")
-
-                            try:
-                                cls._bi_encoder = SentenceTransformer(
-                                    BGE_MODEL, local_files_only=True
-                                )
-                            except Exception:
-                                logger.info(
-                                    "Bi-encoder not fully cached — downloading…"
-                                )
-                                cls._bi_encoder = SentenceTransformer(BGE_MODEL)
-                            cls._bi_loaded = True  # only mark loaded on success
-                        except KeyboardInterrupt:
-                            logger.warning("Bi-encoder download interrupted by user.")
-                            raise  # let it propagate — user wants to quit
-                        except Exception as e:
-                            logger.error(f"Failed to load bi-encoder: {e}")
-                            # _bi_loaded stays False — next call will retry
-                    else:
-                        cls._bi_loaded = True  # BGE not available, don't retry
-        return cls._bi_encoder
+    def _get_bi_encoder(cls) -> SentenceTransformer | None:
+        """Shared BGE bi-encoder, or None when it cannot be loaded (retried on the next call)."""
+        if not BGE_AVAILABLE:
+            return None
+        try:
+            return models.get_bi_encoder(BGE_MODEL)
+        except KeyboardInterrupt:
+            logger.warning("Bi-encoder download interrupted by user.")
+            raise  # the user wants to quit
+        except Exception as e:
+            logger.error(f"Failed to load bi-encoder: {e}")
+            return None
 
     @classmethod
-    def _get_ce_model(cls) -> Optional[CrossEncoder]:
+    def _get_ce_model(cls) -> CrossEncoder | None:
         """
-        Lazy-load the NLI cross-encoder exactly once, thread-safely.
-
-        The CE is optional — if its download is interrupted (Ctrl+C) or fails,
-        we degrade gracefully to bi-encoder-only scoring rather than crashing.
-
-        _ce_loaded is only set True when the model is fully loaded OR when the
-        user has explicitly skipped it. It stays False on failure/interruption
-        so the next call could retry (e.g. if the user re-runs the script).
-
-        _ce_skipped is set True on interruption so the session knows to report
-        "bi-encoder only" in the banner rather than silently showing no NLI data.
+        Shared NLI cross-encoder. It is optional: if loading fails or is interrupted we degrade
+        to bi-encoder-only scoring and stop retrying (`_ce_skipped`), so the session can report
+        "bi-encoder only" instead of silently showing no NLI data.
         """
-        if not cls._ce_loaded and not cls._ce_skipped:
-            with cls._ce_lock:
-                if not cls._ce_loaded and not cls._ce_skipped:
-                    if BGE_AVAILABLE:
-                        try:
-                            logger.info(f"Loading cross-encoder: {CE_NLI_MODEL}")
-                            # Same try-local-first pattern: avoids the network HEAD
-                            # check when cached, falls back to download if the cache
-                            # is partial (interrupted previous download).
-                            try:
-                                cls._ce_model = CrossEncoder(
-                                    CE_NLI_MODEL, local_files_only=True
-                                )
-                            except Exception:
-                                logger.info(
-                                    "Cross-encoder not fully cached — downloading…"
-                                )
-                                cls._ce_model = CrossEncoder(CE_NLI_MODEL)
-                            cls._ce_loaded = True  # only mark loaded on success
-                        except KeyboardInterrupt:
-                            # User pressed Ctrl+C during download.
-                            # Don't crash — degrade to bi-encoder-only and continue.
-                            cls._ce_skipped = True
-                            cls._ce_model = None
-                            logger.warning(
-                                "Cross-encoder download interrupted. "
-                                "Continuing with bi-encoder scoring only."
-                            )
-                            # Do NOT re-raise — the session should continue
-                        except Exception as e:
-                            cls._ce_skipped = True
-                            cls._ce_model = None
-                            logger.error(
-                                f"Cross-encoder failed to load: {e}  "
-                                "Continuing with bi-encoder scoring only."
-                            )
-                    else:
-                        cls._ce_loaded = True
-        return cls._ce_model
+        if cls._ce_skipped or not BGE_AVAILABLE:
+            return None
+        try:
+            return models.get_cross_encoder(CE_NLI_MODEL)
+        except KeyboardInterrupt:
+            cls._ce_skipped = True
+            logger.warning("Cross-encoder download interrupted. Continuing with bi-encoder scoring only.")
+        except Exception as e:
+            cls._ce_skipped = True
+            logger.error(f"Cross-encoder failed to load: {e}  Continuing with bi-encoder scoring only.")
+        return None
 
-    def __init__(self, db_path, user_id: str, file_id: Optional[str] = None):
+    def __init__(self, db_path, user_id: str, file_id: str | None = None):
         self.db = DBManager(db_path)
         self.user_id = user_id
         self.file_id = file_id  # Save it
-        self.questions: Dict[str, QuestionObj] = {}
-        self.by_difficulty: Dict[str, List[str]] = defaultdict(list)
+        self.questions: dict[str, QuestionObj] = {}
+        self.by_difficulty: dict[str, list[str]] = defaultdict(list)
         self._load_questions()
 
     def _load_questions(self):
@@ -424,13 +404,9 @@ class LogicEngine:
             self.questions[q.id] = q
             self.by_difficulty[q.difficulty.lower()].append(q.id)
 
-    def select_next_question(
-        self, difficulty: str, used_ids: Set[str]
-    ) -> Optional[QuestionObj]:
+    def select_next_question(self, difficulty: str, used_ids: set[str]) -> QuestionObj | None:
         candidates = [
-            self.questions[qid]
-            for qid in self.by_difficulty.get(difficulty.lower(), [])
-            if qid not in used_ids
+            self.questions[qid] for qid in self.by_difficulty.get(difficulty.lower(), []) if qid not in used_ids
         ]
         if not candidates:
             candidates = [q for q in self.questions.values() if q.id not in used_ids]
@@ -456,7 +432,7 @@ class LogicEngine:
 
     # ── Stage 3: Cross-encoder NLI ────────────────────────────────────────────
 
-    def _nli_score(self, user_text: str, reference: str) -> Optional[NLIResult]:
+    def _nli_score(self, user_text: str, reference: str) -> NLIResult | None:
         """
         Feed both (reference→user) and (user→reference) to the NLI cross-encoder
         in a single batched predict() call, then apply priority logic:
@@ -501,11 +477,7 @@ class LogicEngine:
             probs_fwd[CE_LABEL_ENTAILMENT] >= ENTAILMENT_THRESHOLD
             or probs_rev[CE_LABEL_ENTAILMENT] >= ENTAILMENT_THRESHOLD
         ):
-            best_probs = (
-                probs_fwd
-                if probs_fwd[CE_LABEL_ENTAILMENT] >= probs_rev[CE_LABEL_ENTAILMENT]
-                else probs_rev
-            )
+            best_probs = probs_fwd if probs_fwd[CE_LABEL_ENTAILMENT] >= probs_rev[CE_LABEL_ENTAILMENT] else probs_rev
 
         # Priority 3: neutral — fall back to FWD
         else:
@@ -535,7 +507,7 @@ class LogicEngine:
     # ── NLI adjustment formula ────────────────────────────────────────────────
 
     @staticmethod
-    def _apply_nli_adjustment(bi_score: float, nli: NLIResult) -> Tuple[float, str]:
+    def _apply_nli_adjustment(bi_score: float, nli: NLIResult) -> tuple[float, str]:
         """
         Adjust the bi-encoder score using cross-encoder NLI probabilities.
 
@@ -591,14 +563,21 @@ class LogicEngine:
         # 1. Lexical (bidirectional — always run, no shortcut)
         lexical_score = self._lexical_score(user_text, q.answer)
 
-        # Length ratio guard
+        # Length guard (see the constants): ratio checks only against a long reference; a cut-off is judged by how
+        # the answer ends, so a short but complete answer is not punished
         len_ratio = len(user_text) / max(len(q.answer), 1)
-        length_suspicious = not (LENGTH_RATIO_MIN <= len_ratio <= LENGTH_RATIO_MAX)
+        long_ref = len(q.answer.split()) >= LENGTH_CHECK_MIN_REF_WORDS
+        too_short = long_ref and len_ratio < LENGTH_RATIO_MIN
+        if long_ref:
+            too_long = len_ratio > LENGTH_RATIO_MAX
+        else:
+            too_long = len(user_text.split()) >= RAMBLING_MIN_WORDS and len_ratio > LENGTH_RATIO_MAX
+        cut_off = _looks_cut_off(user_text, q.answer)
+        length_suspicious = too_short or too_long or cut_off
+        length_flag = "cut_off" if (too_short or cut_off) else "too_long" if too_long else ""
 
         # Quote grounding check (is the full reference contained in the user text?)
-        quote_verdict, _quote_reason = _quote_is_grounded(
-            quote=q.answer.lower(), content=user_text.lower()
-        )
+        quote_verdict, _quote_reason = _quote_is_grounded(quote=q.answer.lower(), content=user_text.lower())
 
         # 2. Bi-encoder (always run — no lexical shortcut)
         bi_score = self._bi_encode_score(user_text, q.answer)
@@ -632,25 +611,23 @@ class LogicEngine:
         #    (lexical ≥ 0.95 AND length is sane AND reference is grounded in the answer)
         is_verbatim = lexical_score >= 0.95 and not length_suspicious and quote_verdict
         if is_verbatim:
-            if (
-                nli_result is None
-                or "ignored" in grader_used
-                or (nli_result is not None and nli_result.is_entailed)
-            ):
+            if nli_result is None or "ignored" in grader_used or (nli_result is not None and nli_result.is_entailed):
                 similarity = max(similarity, lexical_score)
                 grader_used = "lexical+bi+ce" if "ce" in grader_used else "lexical+bi"
             # If CE says contradiction with high confidence, don't let lexical override
 
         # 5. Length penalty — proportionally punishes incomplete / cut-off answers
-        if len_ratio < LENGTH_RATIO_MIN:
-            penalty = len_ratio / LENGTH_RATIO_MIN
+        penalty = 1.0
+        if too_short:
+            penalty = min(penalty, len_ratio / LENGTH_RATIO_MIN)
+        if cut_off:
+            penalty = min(penalty, CUTOFF_PENALTY)
+        if penalty < 1.0:
             similarity = similarity * penalty
             grader_used += " (len penalty)"
 
         # 6. Feedback
-        feedback = self._build_feedback(
-            similarity, bi_score, lexical_score, len_ratio, nli_result
-        )
+        feedback = self._build_feedback(similarity, bi_score, lexical_score, len_ratio, nli_result, length_flag)
 
         return TurnResult(
             question_id=q.id,
@@ -663,6 +640,8 @@ class LogicEngine:
             feedback=feedback,
             grader=grader_used,
             nli=nli_result,
+            question_text=q.text,
+            reference_answer=q.answer,
         )
 
     @staticmethod
@@ -671,7 +650,8 @@ class LogicEngine:
         bi_score: float,
         lexical_score: float,
         len_ratio: float,
-        nli: Optional[NLIResult],
+        nli: NLIResult | None,
+        length_flag: str | None = None,
     ) -> str:
         """
         Generate specific feedback using all available signals.
@@ -680,13 +660,18 @@ class LogicEngine:
         gets guidance before NLI-based feedback, since the score is already
         penalised and the feedback should explain why.
         """
-        # Length guard feedback (checked before NLI — score was already penalised)
-        if len_ratio < LENGTH_RATIO_MIN:
+        # Length guard feedback (checked before NLI — score was already penalised). analyze_response passes
+        # an explicit flag; callers that do not (length_flag None) get the plain ratio rule.
+        if length_flag is None:
+            length_flag = (
+                "cut_off" if len_ratio < LENGTH_RATIO_MIN else "too_long" if len_ratio > LENGTH_RATIO_MAX else ""
+            )
+        if length_flag == "cut_off":
             return (
                 "Your answer appears to be cut off or significantly shorter than expected. "
                 "Please provide a complete explanation."
             )
-        if len_ratio > LENGTH_RATIO_MAX:
+        if length_flag == "too_long":
             return (
                 "Your answer is substantially longer than the reference. "
                 "Please check that you have not introduced incorrect details."
@@ -747,28 +732,26 @@ class LogicEngine:
 
 class InterviewSession:
     # Update init to accept file_id
-    def __init__(
-        self, session_id: str, user_id: str, db_path=None, file_id: Optional[str] = None
-    ):
+    def __init__(self, session_id: str, user_id: str, db_path=None, file_id: str | None = None):
         self.session_id = session_id
         self.user_id = user_id
+        self.file_id = file_id
+        self.start_time = datetime.now(timezone.utc).isoformat()
         # Pass file_id to the LogicEngine
         self.logic = LogicEngine(db_path or DB_PATH, user_id, file_id)
         self.ctx = InterviewContext()
-        self.used_ids: Set[str] = set()
+        self.used_ids: set[str] = set()
         self.state = InterviewState.INIT
 
-    def start_interview(self) -> Optional[str]:
+    def start_interview(self) -> str | None:
         self.state = InterviewState.IN_PROGRESS
-        self.ctx.current_question = self.logic.select_next_question(
-            self.ctx.difficulty_label, self.used_ids
-        )
+        self.ctx.current_question = self.logic.select_next_question(self.ctx.difficulty_label, self.used_ids)
         if self.ctx.current_question:
             self.used_ids.add(self.ctx.current_question.id)
             return self.ctx.current_question.text
         return None
 
-    def evaluate_turn(self, user_text: str) -> Dict:
+    def evaluate_turn(self, user_text: str) -> dict:
         if self.state == InterviewState.TERMINAL:
             return {"error": "Session complete. No more questions available."}
 
@@ -777,22 +760,19 @@ class InterviewSession:
             return {"error": "No active question."}
 
         result = self.logic.analyze_response(q, user_text)
+        result.timestamp = datetime.now(timezone.utc).isoformat()
         self.ctx.history.append(result)
 
-        alpha = 0.3
-        self.ctx.difficulty_score = (
-            alpha * result.confidence + (1 - alpha) * self.ctx.difficulty_score
-        )
-        if self.ctx.difficulty_score > 0.75:
+        alpha = DIFFICULTY_ALPHA
+        self.ctx.difficulty_score = alpha * result.confidence + (1 - alpha) * self.ctx.difficulty_score
+        if self.ctx.difficulty_score > DIFFICULTY_HARD_ABOVE:
             self.ctx.difficulty_label = "Hard"
-        elif self.ctx.difficulty_score < 0.35:
+        elif self.ctx.difficulty_score < DIFFICULTY_EASY_BELOW:
             self.ctx.difficulty_label = "Easy"
         else:
             self.ctx.difficulty_label = "Medium"
 
-        self.ctx.current_question = self.logic.select_next_question(
-            self.ctx.difficulty_label, self.used_ids
-        )
+        self.ctx.current_question = self.logic.select_next_question(self.ctx.difficulty_label, self.used_ids)
         is_terminal = self.ctx.current_question is None
         if not is_terminal:
             self.used_ids.add(self.ctx.current_question.id)
@@ -817,9 +797,7 @@ class InterviewSession:
                 if result.nli
                 else None,
             },
-            "next_question": (
-                self.ctx.current_question.text if self.ctx.current_question else None
-            ),
+            "next_question": (self.ctx.current_question.text if self.ctx.current_question else None),
             "is_terminal": is_terminal,
         }
 
@@ -899,10 +877,7 @@ class TerminalInterview:
         if not HF_HUB_AVAILABLE:
             return False
         result = try_to_load_from_cache(model_name, filename="config.json")
-        return (
-            result is not None
-            and str(result) != "huggingface_hub.file_download._CACHED_NO_EXIST"
-        )
+        return result is not None and str(result) != "huggingface_hub.file_download._CACHED_NO_EXIST"
 
     def _load_model(self, model_name: str, label: str):
         """
@@ -927,8 +902,7 @@ class TerminalInterview:
                 if RICH_AVAILABLE:
                     # Temporarily pause Rich's live display so tqdm can write freely
                     console.print(
-                        f"[yellow]▶ Downloading[/] [bold]{model_name}[/] "
-                        f"[dim](first run — this may take a minute)[/]"
+                        f"[yellow]▶ Downloading[/] [bold]{model_name}[/] [dim](first run — this may take a minute)[/]"
                     )
                 else:
                     print(f"  Downloading {model_name} (first run)…")
@@ -936,10 +910,7 @@ class TerminalInterview:
 
             def __exit__(self_, *_):
                 if RICH_AVAILABLE:
-                    console.print(
-                        f"[green]✓ Downloaded[/] [bold]{model_name}[/]  "
-                        f"[dim]Cached for future runs.[/]"
-                    )
+                    console.print(f"[green]✓ Downloaded[/] [bold]{model_name}[/]  [dim]Cached for future runs.[/]")
                 else:
                     print(f"  ✓ {model_name} downloaded and cached.")
 
@@ -955,16 +926,12 @@ class TerminalInterview:
         uname = user["username"] if user else self.user_id[:8]
 
         if not RICH_AVAILABLE:
-            print(f"\n  QuestionPrep — Terminal Interview")
+            print("\n  QuestionPrep — Terminal Interview")
             print(f"  User: {uname}   Questions: {total}")
             if self.debug and self.chroma:
-                st = (
-                    f"ready — {self.chroma.count()} embeddings"
-                    if self.chroma.ready
-                    else "NOT READY"
-                )
+                st = f"ready — {self.chroma.count()} embeddings" if self.chroma.ready else "NOT READY"
                 print(f"  Chroma: {st}")
-            print(f"  Graders: lexical → bi-encoder (BGE) → cross-encoder NLI")
+            print("  Graders: lexical → bi-encoder (BGE) → cross-encoder NLI")
             return
 
         easy = sum(1 for q in questions.values() if q.difficulty == "Easy")
@@ -1016,17 +983,14 @@ class TerminalInterview:
                     padding=(1, 2),
                 )
             )
-            console.print(
-                f"  [dim]Next difficulty target:[/] "
-                f"[bold {DIFF_COLOUR.get(next_d, 'white')}]{next_d}[/]\n"
-            )
+            console.print(f"  [dim]Next difficulty target:[/] [bold {DIFF_COLOUR.get(next_d, 'white')}]{next_d}[/]\n")
         else:
             print(f"\n─── Q{self._q_num} [{q.difficulty} / {q.type}] ───")
             print(f"  {q.text}\n")
 
     # ── Feedback display ──────────────────────────────────────────────────────
 
-    def _show_feedback(self, tr: TurnResult, q: QuestionObj, chroma_hits: List[Dict]):
+    def _show_feedback(self, tr: TurnResult, q: QuestionObj, chroma_hits: list[dict]):
         pct = tr.similarity * 100
         colour = "green" if pct >= 65 else "yellow" if pct >= 45 else "red"
         filled = round(30 * tr.similarity)
@@ -1034,10 +998,7 @@ class TerminalInterview:
 
         if RICH_AVAILABLE:
             # ── Score line ────────────────────────────────────────────────────
-            score_line = (
-                f"[{colour}]{bar}[/]  [{colour}]{pct:.0f}%[/]  "
-                f"[dim]grader: {tr.grader}[/]"
-            )
+            score_line = f"[{colour}]{bar}[/]  [{colour}]{pct:.0f}%[/]  [dim]grader: {tr.grader}[/]"
 
             # ── NLI breakdown (always shown when CE ran, not just in debug) ───
             nli_line = ""
@@ -1099,9 +1060,7 @@ class TerminalInterview:
                     f"C={tr.nli.p_contradiction:.0%})"
                 )
                 if abs(tr.bi_score - tr.similarity) > 0.04:
-                    print(
-                        f"  Adjustment: bi-encoder {tr.bi_score:.0%} → final {pct:.0f}%"
-                    )
+                    print(f"  Adjustment: bi-encoder {tr.bi_score:.0%} → final {pct:.0f}%")
             print(f"  {tr.feedback}")
             if input("  Reveal reference answer? (y/n): ").strip().lower() == "y":
                 print(f"\n  Reference: {q.answer}\n")
@@ -1110,7 +1069,7 @@ class TerminalInterview:
 
     # ── Chroma debug panel ────────────────────────────────────────────────────
 
-    def _chroma_panel(self, q: QuestionObj, hits: List[Dict], final_score: float):
+    def _chroma_panel(self, q: QuestionObj, hits: list[dict], final_score: float):
         table = Table(
             "Rank",
             "Chroma score",
@@ -1124,11 +1083,7 @@ class TerminalInterview:
         for i, hit in enumerate(hits[:3], 1):
             is_match = hit["question_id"] == q.id
             match_cell = "[bold green]✓ correct[/]" if is_match else "[dim]—[/]"
-            score_cell = (
-                f"[green]{hit['score']:.3f}[/]"
-                if hit["score"] >= 0.5
-                else f"[dim]{hit['score']:.3f}[/]"
-            )
+            score_cell = f"[green]{hit['score']:.3f}[/]" if hit["score"] >= 0.5 else f"[dim]{hit['score']:.3f}[/]"
             preview = (hit["document"] or "").replace("\n", " ")[:90] + "…"
             table.add_row(str(i), score_cell, match_cell, f"[dim]{preview}[/]")
 
@@ -1146,7 +1101,7 @@ class TerminalInterview:
         console.print(table)
         console.print(f"  {verdict}\n")
 
-    def _chroma_plain(self, q: QuestionObj, hits: List[Dict]):
+    def _chroma_plain(self, q: QuestionObj, hits: list[dict]):
         print("\n  Chroma top hits:")
         for i, h in enumerate(hits[:3], 1):
             sym = "✓" if h["question_id"] == q.id else " "
@@ -1218,9 +1173,7 @@ class TerminalInterview:
             print("\n  ── Summary ──")
             for i, r in enumerate(history, 1):
                 nli_str = f"  [{r.nli.verdict[:1].upper()}]" if r.nli else ""
-                print(
-                    f"  Q{i}: {r.similarity * 100:.0f}% (bi:{r.bi_score * 100:.0f}%){nli_str}  {r.feedback[:55]}"
-                )
+                print(f"  Q{i}: {r.similarity * 100:.0f}% (bi:{r.bi_score * 100:.0f}%){nli_str}  {r.feedback[:55]}")
             print(f"\n  Average: {avg * 100:.0f}%  |  Answered: {len(history)}")
 
     # ── Main loop ─────────────────────────────────────────────────────────────
@@ -1273,9 +1226,7 @@ class TerminalInterview:
 
             try:
                 if RICH_AVAILABLE:
-                    answer = Prompt.ask(
-                        "  [bold]Your answer[/]  [dim](or 'skip' / 'quit')[/]"
-                    ).strip()
+                    answer = Prompt.ask("  [bold]Your answer[/]  [dim](or 'skip' / 'quit')[/]").strip()
                 else:
                     answer = input("  Your answer (or 'skip' / 'quit'): ").strip()
             except (KeyboardInterrupt, EOFError):
@@ -1289,16 +1240,14 @@ class TerminalInterview:
 
             if cmd in ("skip", "s", ""):
                 self._p("[dim]Skipped.[/]")
-                nxt = self.session.logic.select_next_question(
-                    self.session.ctx.difficulty_label, self.session.used_ids
-                )
+                nxt = self.session.logic.select_next_question(self.session.ctx.difficulty_label, self.session.used_ids)
                 if not nxt:
                     break
                 self.session.ctx.current_question = nxt
                 self.session.used_ids.add(nxt.id)
                 continue
 
-            chroma_hits: List[Dict] = []
+            chroma_hits: list[dict] = []
             if self.debug and self.chroma and self.chroma.ready:
                 chroma_hits = self.chroma.query(answer, n=3)
 
@@ -1324,7 +1273,7 @@ class TerminalInterview:
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-def _pick_user(db_path: Path) -> Optional[str]:
+def _pick_user(db_path: Path) -> str | None:
     db = DBManager(str(db_path))
     users = db.list_users()
     if not users:
@@ -1344,9 +1293,7 @@ def _pick_user(db_path: Path) -> Optional[str]:
         for i, u in enumerate(users, 1):
             table.add_row(str(i), u["user_id"][:8], u["username"], u["email"])
         console.print(table)
-        choice = Prompt.ask(
-            "Select a user [bold](number or user_id)[/]", default="1"
-        ).strip()
+        choice = Prompt.ask("Select a user [bold](number or user_id)[/]", default="1").strip()
     else:
         for i, u in enumerate(users, 1):
             print(f"  {i}. {u['username']}  ({u['user_id'][:8]})")
@@ -1395,9 +1342,7 @@ Examples
         action="store_true",
         help="Show Chroma retrieval hits alongside each answer score",
     )
-    parser.add_argument(
-        "--list-users", action="store_true", help="Print all registered users and exit"
-    )
+    parser.add_argument("--list-users", action="store_true", help="Print all registered users and exit")
     parser.add_argument("--db", default=str(DB_PATH), help="Path to rag_staging.db")
     parser.add_argument(
         "--verbose",

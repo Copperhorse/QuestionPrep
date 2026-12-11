@@ -8,20 +8,25 @@ import logging
 import os
 import re
 import sys
-from collections import defaultdict, deque
+import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Set, Tuple
+from typing import Any, Optional
 
+import httpx
 import numpy as np
+import openai
 from json_repair import repair_json
 from openai import OpenAI
 from rapidfuzz import fuzz
 from rich.console import Console
 from rich.logging import RichHandler
-from rich.panel import Panel
-from rich.table import Table
-from sentence_transformers import CrossEncoder, SentenceTransformer, util
+from sentence_transformers import util
+
+from qp_core.env import load_dotenv
+
+load_dotenv()  # settings (LLAMA_*, QP_VERIFY_JUDGE, LIQUID_API_KEY, ...) may live in a git-ignored .env
 
 # ---------------- ROBUST PROJECT ROOT DETECTION ----------------
 _env_root = os.environ.get("RAG_PROJECT_ROOT")
@@ -39,16 +44,32 @@ CHROMA_DIR = str(project_root / "data" / "chroma_store")
 Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
 Path(CHROMA_DIR).mkdir(parents=True, exist_ok=True)
 
-try:
-    from qp_core.DBManager import DBManager
-except ImportError:
-    print("Import errors")
+from qp_core import models
+from qp_core.DBManager import DBManager
+from qp_pipeline import verify
+from qp_pipeline.prompts import PromptSet, get_prompt_set
 
 # ---------------- CONFIG ----------------
-LLAMA_API_URL = "http://localhost:8080/v1"
-MODEL_NAME = "lfm-2.5-1.2b"
+LLAMA_API_URL = os.environ.get(
+    "LLAMA_API_URL",
+    f"http://{os.environ.get('LLAMA_HOST', 'localhost')}:{os.environ.get('LLAMA_PORT', '8080')}/v1",
+)
+MODEL_NAME = os.environ.get("LLAMA_MODEL_NAME", "lfm-2.5-1.2b")  # llama-server ignores it
 
 MAX_WORKERS = 1
+
+# LLM client hardening. The openai library's defaults (10 min read timeout, 2 retries) let a
+# hung llama server stall a run for half an hour per call.
+LLM_TIMEOUT_S = float(os.environ.get("LLM_TIMEOUT_S", "120"))
+LLM_MAX_RETRIES = 1
+LLM_HEALTH_TIMEOUT_S = 5.0  # per-file health probe
+# Same variable the API uses to start `llama serve --reasoning-budget`. llama-server counts
+# thinking tokens against max_tokens, so every request must allow budget + the answer itself.
+REASONING_BUDGET = int(os.environ.get("LLAMA_REASONING_BUDGET", "4096"))
+UNLIMITED_REASONING_CAP = 8192  # max_tokens allowance for thinking when the budget is -1
+METADATA_ANSWER_TOKENS = 800
+QUESTIONS_ANSWER_TOKENS = 1000
+REFERENCE_ANSWER_TOKENS = 500
 
 QUOTE_MATCH_THRESHOLD = 60.0
 DEDUP_SIMILARITY_THRESHOLD = 80
@@ -84,6 +105,7 @@ logger = logging.getLogger("Enricher")
 
 
 def _quote_is_grounded(quote: str, content: str) -> tuple[bool, str]:
+    # Superseded by verify.locate_quote; kept as the pre-verify baseline for evals/eval_verifier.py.
     quote = quote.strip()
     if len(quote) < QUOTE_MIN_CHARS:
         return False, f"Quote too short ({len(quote)} chars, min {QUOTE_MIN_CHARS})"
@@ -102,16 +124,14 @@ def _content_words(t: str):
     return {w.lower() for w in re.findall(r"[a-zA-Z]{4,}", t)}
 
 
-def _ensure_dict(value: Any) -> Dict[str, Any]:
+def _ensure_dict(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
     if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
         logger.warning("JSON parsed as single-element list — unwrapping to dict")
         return value[0]
     if isinstance(value, list) and value:
-        logger.warning(
-            f"JSON parsed as list with {len(value)} elements — expected a dict. Returning empty."
-        )
+        logger.warning(f"JSON parsed as list with {len(value)} elements — expected a dict. Returning empty.")
     return {}
 
 
@@ -126,9 +146,7 @@ def get_questions_per_difficulty(estimated_tokens: int) -> int:
 
 class AnswerValidator:
     SIMILARITY_THRESHOLD = 0.50
-    LEXICAL_OVERLAP_THRESHOLD = (
-        0.30  # Baseline gate: must have at least 30% word overlap
-    )
+    LEXICAL_OVERLAP_THRESHOLD = 0.30  # Baseline gate: must have at least 30% word overlap
     ENTAILMENT_THRESHOLD = 0.60
     CONTRADICTION_THRESHOLD = 0.60
     MIN_SENTENCES = 1
@@ -139,15 +157,11 @@ class AnswerValidator:
         bi_model_name: str = "BAAI/bge-small-en-v1.5",
         ce_model_name: str = "cross-encoder/nli-deberta-v3-xsmall",
     ):
-        logger.info(f"Loading Validator Bi-Encoder: {bi_model_name}...")
-        self.bi_encoder = SentenceTransformer(bi_model_name)
+        # Shared, process-wide instances (see qp_core.models); no per-run reload.
+        self.bi_encoder = models.get_bi_encoder(bi_model_name)
+        self.cross_encoder = models.get_cross_encoder(ce_model_name)
 
-        logger.info(f"Loading Validator Cross-Encoder (NLI): {ce_model_name}...")
-        self.cross_encoder = CrossEncoder(ce_model_name)
-
-    def validate(
-        self, question: str, answer: str, chunk: str, source_quote: str
-    ) -> Tuple[bool, str]:
+    def validate(self, question: str, answer: str, chunk: str, source_quote: str) -> tuple[bool, str]:
         if not answer or not answer.strip():
             return False, "Empty answer"
 
@@ -169,9 +183,7 @@ class AnswerValidator:
             )
 
         # GATE 2: Bi-Encoder Similarity (Answer vs Quote & Answer vs Chunk)
-        embeddings = self.bi_encoder.encode(
-            [answer, source_quote, chunk], convert_to_tensor=True
-        )
+        embeddings = self.bi_encoder.encode([answer, source_quote, chunk], convert_to_tensor=True)
         ans_emb, quote_emb, chunk_emb = embeddings[0], embeddings[1], embeddings[2]
 
         # Use .item() to safely extract the scalar value and avoid PyTorch ValueError
@@ -225,10 +237,7 @@ class AnswerValidator:
                 "since",
             }
             answer_words_set = set(answer.lower().split())
-            if not any(
-                w in answer.lower() if " " in w else w in answer_words_set
-                for w in causal
-            ):
+            if not any(w in answer.lower() if " " in w else w in answer_words_set for w in causal):
                 return False, "Why/How-question lacks causal/mechanism phrase"
 
         return True, ""
@@ -237,19 +246,117 @@ class AnswerValidator:
         sentences = re.split(r"(?<=[.!?])\s+", text.strip())
         return len([s for s in sentences if len(s) > 5])
 
-    def _content_words(self, text: str) -> Set[str]:
+    def _content_words(self, text: str) -> set[str]:
         return _content_words(text)
 
-    def _structural_check(self, text: str) -> Tuple[bool, int]:
+    def _structural_check(self, text: str) -> tuple[bool, int]:
         count = self._sentence_count(text)
         return (self.MIN_SENTENCES <= count <= self.MAX_SENTENCES), count
 
 
-class LLMClient:
-    def __init__(self, base_url: str, api_key: str = "no-key"):
-        self.client = OpenAI(base_url=base_url, api_key=api_key)
+class LLMUnavailable(RuntimeError):
+    """The LLM server could not be reached, timed out, or answered with a 5xx.
 
-    def _extract_json(self, text: str) -> Dict[str, Any]:
+    This says nothing about the chunk being processed, so callers must NOT record a rejection for
+    it: they abort the file and leave its chunks pending so a later run retries them.
+    """
+
+
+_THINK_BLOCK = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL | re.IGNORECASE)
+
+
+def _strip_thinking(content: str) -> str:
+    """Drop inline <think> blocks (servers started with --reasoning-format none leave them in
+    `content`; an unterminated block means the budget ran out mid-thought)."""
+    return _THINK_BLOCK.sub("", content).strip()
+
+
+class LLMClient:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str = "no-key",
+        timeout: float = LLM_TIMEOUT_S,
+        max_retries: int = LLM_MAX_RETRIES,
+        prompts: PromptSet | None = None,
+    ):
+        self.prompts = prompts or get_prompt_set()  # QP_PROMPT_SET, see prompts.py
+        self.client = OpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            timeout=httpx.Timeout(timeout, connect=5.0),
+            max_retries=max_retries,
+        )
+        self.stats = self._empty_stats()
+
+    # ---------------- transport ----------------
+
+    @staticmethod
+    def _empty_stats() -> dict[str, float]:
+        return {"calls": 0, "seconds": 0.0, "prompt_tokens": 0, "completion_tokens": 0}
+
+    def reset_stats(self) -> None:
+        self.stats = self._empty_stats()
+
+    @staticmethod
+    def _max_tokens(answer_tokens: int) -> int:
+        budget = REASONING_BUDGET if REASONING_BUDGET >= 0 else UNLIMITED_REASONING_CAP
+        return budget + answer_tokens
+
+    def check_health(self) -> None:
+        """Raise LLMUnavailable unless the server answers /v1/models right now."""
+        try:
+            self.client.with_options(timeout=LLM_HEALTH_TIMEOUT_S, max_retries=0).models.list()
+        except openai.APIError as e:
+            raise LLMUnavailable(f"LLM server is not responding: {e}") from e
+
+    def _chat(self, sys_prompt: str, user_prompt: str, answer_tokens: int) -> str:
+        """
+        One chat completion. Returns the text of `message.content` only (`reasoning_content` is
+        never parsed); "" when the model produced no usable content.
+        Raises LLMUnavailable for transport failures, timeouts and 5xx; any other error
+        (e.g. a 400 for one oversized request) is the request's problem and yields "".
+        """
+        started = time.monotonic()
+        try:
+            response = self.client.chat.completions.create(
+                model=MODEL_NAME,
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.1,
+                max_tokens=self._max_tokens(answer_tokens),
+                extra_body={"top_k": 50, "repetition_penalty": 1.05},
+            )
+        except (openai.APIConnectionError, openai.RateLimitError) as e:
+            # APITimeoutError is a subclass of APIConnectionError
+            raise LLMUnavailable(f"LLM server unreachable or too slow: {e}") from e
+        except openai.APIStatusError as e:
+            if e.status_code >= 500:
+                raise LLMUnavailable(f"LLM server error {e.status_code}: {e}") from e
+            logger.error(f"LLM rejected the request ({e.status_code}): {e}")
+            return ""
+        except Exception as e:
+            logger.error(f"LLM Error: {e}")
+            return ""
+
+        elapsed = time.monotonic() - started
+        usage = getattr(response, "usage", None)
+        self.stats["calls"] += 1
+        self.stats["seconds"] += elapsed
+        self.stats["prompt_tokens"] += getattr(usage, "prompt_tokens", 0) or 0
+        self.stats["completion_tokens"] += getattr(usage, "completion_tokens", 0) or 0
+
+        choice = response.choices[0]
+        if choice.finish_reason == "length":
+            logger.warning(
+                f"LLM hit max_tokens ({self._max_tokens(answer_tokens)}) after {elapsed:.1f}s; "
+                "output may be empty or cut off"
+            )
+        return _strip_thinking(choice.message.content or "")
+
+    def _extract_json(self, text: str) -> dict[str, Any]:
         fenced = re.search(r"```json\s*(\{.*\})\s*```", text, re.DOTALL)
         raw = fenced.group(1) if fenced else text
 
@@ -266,37 +373,21 @@ class LLMClient:
             result = _ensure_dict(repaired)
             if result:
                 return result
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"repair_json failed: {e}")
 
         logger.error(f"JSON Parse Error: unrecoverable | Raw: {text[:100]}...")
         return {}
 
-    def _call_model(self, sys_prompt: str, user_prompt: str) -> Dict[str, Any]:
-        try:
-            response = self.client.chat.completions.create(
-                model=MODEL_NAME,
-                messages=[
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                temperature=0.1,
-                extra_body={
-                    "top_k": 50,
-                    "repetition_penalty": 1.05,
-                },
-            )
-            content = response.choices[0].message.content
-            return self._extract_json(content)
+    def _call_model(
+        self, sys_prompt: str, user_prompt: str, answer_tokens: int = METADATA_ANSWER_TOKENS
+    ) -> dict[str, Any]:
+        return self._extract_json(self._chat(sys_prompt, user_prompt, answer_tokens))
 
-        except Exception as e:
-            logger.error(f"LLM Error: {e}")
-            return {}
-
-    def _deduplicate_candidates(self, candidates: List[Dict]) -> List[Dict]:
-        seen_qs: List[str] = []
-        seen_quotes: List[str] = []
-        unique: List[Dict] = []
+    def _deduplicate_candidates(self, candidates: list[dict]) -> list[dict]:
+        seen_qs: list[str] = []
+        seen_quotes: list[str] = []
+        unique: list[dict] = []
 
         for cand in candidates:
             if not isinstance(cand, dict):
@@ -306,10 +397,7 @@ class LLMClient:
             if not q:
                 continue
 
-            if any(
-                fuzz.token_sort_ratio(q, s) > DEDUP_SIMILARITY_THRESHOLD
-                for s in seen_qs
-            ):
+            if any(fuzz.token_sort_ratio(q, s) > DEDUP_SIMILARITY_THRESHOLD for s in seen_qs):
                 continue
 
             if quote and any(fuzz.partial_ratio(quote, sq) > 90 for sq in seen_quotes):
@@ -323,7 +411,7 @@ class LLMClient:
         return unique
 
     @staticmethod
-    def _normalize_tags(tags: List[str]) -> List[str]:
+    def _normalize_tags(tags: list[str]) -> list[str]:
         GENERIC_BLOCKLIST = {" "}
 
         def _to_snake(tag: str) -> str:
@@ -332,7 +420,7 @@ class LLMClient:
             return s.lower()
 
         seen: set = set()
-        result: List[str] = []
+        result: list[str] = []
         for raw in tags:
             if not isinstance(raw, str) or not raw.strip():
                 continue
@@ -345,7 +433,7 @@ class LLMClient:
         return result
 
     @staticmethod
-    def _verify_tags_grounded(tags: List[str], text: str) -> List[str]:
+    def _verify_tags_grounded(tags: list[str], text: str) -> list[str]:
         text_lower = text.lower()
         grounded = []
         for tag in tags:
@@ -355,7 +443,7 @@ class LLMClient:
         return grounded
 
     @staticmethod
-    def _verify_triplets_grounded(triplets: List[Dict], text: str) -> List[Dict]:
+    def _verify_triplets_grounded(triplets: list[dict], text: str) -> list[dict]:
         text_lower = text.lower()
         grounded = []
         for t in triplets:
@@ -373,97 +461,29 @@ class LLMClient:
         context: str,
         estimated_tokens: int = 150,
         content_type: str = "prose",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         if estimated_tokens < MIN_TOKENS_FOR_METADATA:
             return {}
 
-        sys_prompt = (
-            "You are a precise Technical Knowledge Graph Extractor. "
-            "If you reason before answering, keep each reasoning step to 5 words or fewer. "
-            "Stop reasoning the moment you have identified the tags, triplets, and summary — "
-            "do not verify them a second time. "
-            "Extract information ONLY from the TEXT CHUNK — never from context. "
-            "Always output valid JSON following the exact schema provided."
-        )
+        prompt = self.prompts.metadata(text, context)
+        sys_prompt, user_prompt = prompt.system, prompt.user
+        return self._call_model(sys_prompt, user_prompt, METADATA_ANSWER_TOKENS)
 
-        user_prompt = f"""
-   ### BACKGROUND CONTEXT (strictly for orientation — DO NOT extract tags, triplets, or summary from here):
-   {context}
-
-   ### TEXT CHUNK — THIS IS YOUR ONLY SOURCE:
-   {text}
-
-   ### TASK:
-   Analyse ONLY the TEXT CHUNK above and return EXACTLY this JSON structure.
-
-   ### STRICT RULES:
-   1. Tags: 2–5 noun phrases that appear explicitly in the TEXT CHUNK. Use lowercase_with_underscores.
-      Examples: "weak_labels", "gan_training", "entity_augmentation", "semi_supervised_learning".
-      Do not invent tags. Do not use generic tags like "data" or "machine_learning".
-   2. Triplets: Create meaningful subject-predicate-object triples where BOTH subject and object appear in the TEXT CHUNK.
-      Predicate must be a single verb or short verb phrase (e.g. "uses", "generates", "improves", "specializes_for").
-      Aim for 1–4 high-quality triplets. If none are meaningful, return an empty list.
-   3. Summary: Write exactly 2 complete sentences. Sentence 1: state the core technical concept or claim. Sentence 2: name the specific methods, techniques, or entities mentioned. Never start with 'The text', 'This chunk', or 'This section'.
-
-   {{
-   "summary": "[2-sentence factual summary]",
-   "tags": ["tag1", "tag2", ...],
-   "triplets": [
-       {{"subject": "Entity", "predicate": "verb_phrase", "object": "Entity"}}
-   ]
-   }}
-   """
-        return self._call_model(sys_prompt, user_prompt)
-
-    def generate_question_candidates(self, chunk: Dict, context_str: str) -> List[Dict]:
+    def generate_question_candidates(self, chunk: dict, context_str: str) -> list[dict]:
         estimated_tokens = chunk.get("estimated_tokens", 150)
         per_diff = get_questions_per_difficulty(estimated_tokens)
         content_type = chunk.get("content_type", "prose")
 
-        if content_type == "math":
-            difficulty_instructions = {
-                "Easy": "definition or notation — ask what a symbol, term, or operator means",
-                "Medium": "computation — ask what the formula computes or what its components represent",
-                "Hard": "derivation or proof — ask why the formula takes this form, what assumption it relies on, or what happens if a constraint is relaxed",
-            }
-        else:
-            difficulty_instructions = {
-                "Easy": "factual recall — ask about specific definitions, names, or stated facts",
-                "Medium": "conceptual / mechanism — ask how or why something works",
-                "Hard": "analytical / critical — ask about limitations, trade-offs, or comparisons",
-            }
+        if self.prompts.combined:
+            return self._generate_combined(chunk, context_str, per_diff, content_type)
 
-        sys_prompt = (
-            "You are an Expert Technical Interviewer. "
-            "If you reason before answering, keep each reasoning step to 5 words or fewer. "
-            "Output ONLY valid JSON."
-        )
-
-        all_candidates: List[Dict] = []
+        difficulty_instructions = self.prompts.difficulty_instructions(content_type)
+        all_candidates: list[dict] = []
 
         for difficulty, instruction in difficulty_instructions.items():
-            user_prompt = f"""
-### BACKGROUND CONTEXT (for understanding only — DO NOT use this for questions):
-{context_str}
-
-### TARGET TEXT CHUNK (You MUST extract questions and quotes ONLY from here):
-{chunk["content"]}
-
-### TASK:
-Generate up to {per_diff} '{difficulty}' questions ({instruction}).
-
-### STRICT RULES (NEVER VIOLATE):
-1. NEVER copy, reuse, or paraphrase any example question or phrasing that appears anywhere in this prompt.
-2. Do NOT use the word "X" or the phrase "is a bottleneck" in any question unless those exact words are in the chunk.
-3. Every "question" MUST be answerable using ONLY the TARGET TEXT CHUNK.
-4. Every "source_quote" MUST be verbatim sentence(s) from the TARGET TEXT CHUNK that actually contain the answer (minimum 25 characters).
-5. Never generate answers here.
-6. Every question MUST target a DIFFERENT concept, fact, or mechanism from the chunk.
-
-Output ONLY:
-{{"qa_pairs": [ {{"question": "...", "source_quote": "...", "difficulty": "{difficulty}"}}, ... ] }}
-"""
-            result = self._call_model(sys_prompt, user_prompt)
+            prompt = self.prompts.questions(chunk["content"], context_str, difficulty, instruction, per_diff)
+            sys_prompt, user_prompt = prompt.system, prompt.user
+            result = self._call_model(sys_prompt, user_prompt, QUESTIONS_ANSWER_TOKENS)
             raw = result.get("qa_pairs", [])
 
             if not raw and result:
@@ -490,67 +510,91 @@ Output ONLY:
 
         return self._deduplicate_candidates(all_candidates)
 
-    def generate_reference_answer(
-        self, question: str, chunk_content: str, source_quote: str = ""
-    ) -> str:
-        sys_prompt = (
-            "You are a knowledgeable technical interviewer writing model reference answers. "
-            "Your answers should read like what a well-prepared human candidate would say — "
-            "complete, explanatory, and grounded in the source text. "
-            "Output ONLY the answer text — no preamble, no meta-commentary."
-        )
+    def _generate_combined(self, chunk: dict, context_str: str, per_diff: int, content_type: str) -> list[dict]:
+        """One call returns questions AND answers (prompt sets with combined=True)."""
+        prompt = self.prompts.combined_qa(chunk["content"], context_str, per_diff, content_type)
+        result = self._call_model(prompt.system, prompt.user, 600 + 350 * per_diff * 3)
+        raw = result.get("qa_pairs", [])
+        levels = list(self.prompts.difficulty_instructions(content_type))
+        candidates: list[dict] = []
+        counts: dict[str, int] = {}
+        for item in raw if isinstance(raw, list) else []:
+            if not isinstance(item, dict):
+                continue
+            level = str(item.get("difficulty", "")).strip().capitalize()
+            if level not in levels:
+                continue
+            if counts.get(level, 0) >= per_diff:
+                continue
+            counts[level] = counts.get(level, 0) + 1
+            item["difficulty"] = level
+            candidates.append(item)
+        return self._deduplicate_candidates(candidates)
 
-        quote_block = (
-            f"\n### KEY PASSAGE (this is the specific part of the source that answers the question):\n{source_quote.strip()}\n"
-            if source_quote and len(source_quote.strip()) >= 25
-            else ""
-        )
-
-        user_prompt = f"""
-### SOURCE TEXT:
-{chunk_content}
-{quote_block}
-### QUESTION:
-{question}
-
-### INSTRUCTIONS:
-Write a reference answer that a well-prepared human candidate would give in a technical interview.
-{"Focus your answer ONLY on explaining the KEY PASSAGE above." if quote_block else ""}
-
-Rules (must follow exactly):
-1. Use ONLY information stated in the SOURCE TEXT. Do not add outside knowledge.
-2. Do NOT repeat the question or its premise. Start directly with the substance.
-3. Explain using the exact details from the text — no added commentary.
-4. NO EXTRAPOLATION: Do not add "this helps", "this is important because", "researchers can", or any concluding sentence unless the text itself says it.
-5. Write in plain, clear prose (maximum 3 sentences). No bullet points.
-6. If the text gives specific values, thresholds, or named techniques, include them.
-7. If the core subject is completely absent from the source text, output EXACTLY: NOT_ENOUGH_INFORMATION
-"""
-        try:
-            response = self.client.chat.completions.create(
-                model=MODEL_NAME,
-                messages=[
-                    {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                temperature=0.1,
-                max_tokens=500,
-                extra_body={"top_k": 50, "repetition_penalty": 1.05},
-            )
-            return response.choices[0].message.content.strip()
-        except Exception as e:
-            logger.error(f"Answer generation failed: {e}")
-            return ""
+    def generate_reference_answer(self, question: str, chunk_content: str, source_quote: str = "") -> str:
+        prompt = self.prompts.answer(question, chunk_content, source_quote)
+        sys_prompt, user_prompt = prompt.system, prompt.user
+        return self._chat(sys_prompt, user_prompt, REFERENCE_ANSWER_TOKENS)
 
 
 class EnrichmentManager:
-    def __init__(self):
-        logger.info("🚀 Starting Optimized Two-Pass Pipeline...")
-        self.db = DBManager(DB_PATH)
-        self.llm = LLMClient(LLAMA_API_URL)
-        self.validator = AnswerValidator()
+    def __init__(
+        self,
+        db_path: str | None = None,
+        llm: LLMClient | None = None,
+        validator: Optional["AnswerValidator"] = None,
+        verifier: Any | None = None,
+        judge: Any = None,
+    ):
+        """`validator` / `verifier` are anything with `.validate(question, answer, chunk, quote)`.
+        The validator checks math chunks; the verifier (verify.PairVerifier) checks prose. Injecting
+        only a validator replaces both, which keeps tests free of models.
 
-    def _process_chunk(self, chunk: Dict, context_str: str) -> Tuple[bool, str]:
+        `judge` is an optional second opinion on prose pairs that passed the verifier (anything with
+        `.check_many([(question, answer, chunk), ...]) -> [(ok, reason), ...]`). None reads QP_VERIFY_JUDGE
+        (off unless set to "d1"); False forces it off."""
+        logger.info("🚀 Starting Optimized Two-Pass Pipeline...")
+        self.db = DBManager(db_path or DB_PATH)
+        self.llm = llm or LLMClient(LLAMA_API_URL)
+        self._validator = validator  # built on first use: prose chunks never need it
+        self.verifier = verifier or (validator if validator is not None else verify.PairVerifier())
+        self.judge = verify.judge_from_env() if judge is None else (judge or None)
+        if self.judge is not None:
+            logger.warning(
+                "Judge '%s' is enabled: the text of each chunk, question and answer is sent to an external service.",
+                getattr(self.judge, "name", type(self.judge).__name__),
+            )
+
+    @property
+    def validator(self) -> "AnswerValidator":
+        """The lexical → bge → NLI validator, used for math chunks. Loading its models is deferred so a
+        run over prose only never pays for it."""
+        if self._validator is None:
+            self._validator = AnswerValidator()
+        return self._validator
+
+    def _process_chunk(self, chunk: dict, context_str: str) -> tuple[bool, str]:
+        """
+        Enrich one chunk. Raises LLMUnavailable if the server fails; in that case nothing is
+        left behind for the chunk (no rejection rows, no enrichment row), so it stays pending.
+        """
+        self.llm.reset_stats()
+        try:
+            return self._process_chunk_impl(chunk, context_str)
+        except LLMUnavailable:
+            # get_pending_files() treats an enrichment row as "attempted"; drop it.
+            self.db.delete_enrichment(chunk["chunk_id"])
+            raise
+        finally:
+            st = self.llm.stats
+            if st["calls"]:
+                logger.info(
+                    f"Chunk {chunk['chunk_id'][:8]}: {st['calls']} LLM call(s), "
+                    f"{st['seconds']:.1f}s, tokens in/out "
+                    f"{st['prompt_tokens']}/{st['completion_tokens']}"
+                )
+
+    def _process_chunk_impl(self, chunk: dict, context_str: str) -> tuple[bool, str]:
         chunk_id = chunk["chunk_id"]
         content = chunk["content"]
         tokens = chunk.get("estimated_tokens", 0)
@@ -562,34 +606,27 @@ class EnrichmentManager:
         if chunk.get("existing_summary") and self.db.get_questions_for_chunk(chunk_id):
             return True, chunk.get("existing_summary", "")
 
-        console.rule(
-            f"[bold cyan]Chunk {chunk_id[:8]}[/] | {tokens} tokens | type={ctype}"
-        )
+        console.rule(f"[bold cyan]Chunk {chunk_id[:8]}[/] | {tokens} tokens | type={ctype}")
 
-        meta = self.llm.generate_metadata(
-            content, context_str, estimated_tokens=tokens, content_type=ctype
-        )
+        meta = self.llm.generate_metadata(content, context_str, estimated_tokens=tokens, content_type=ctype)
         if not meta:
             if tokens < MIN_TOKENS_FOR_METADATA:
+                self.db.save_rejections(chunk_id, [{"reason": "Too short for metadata"}])
                 return True, ""
-            self.db.save_rejections(
-                chunk_id, [{"reason": "Metadata generation failed"}]
-            )
+            self.db.save_rejections(chunk_id, [{"reason": "Metadata generation failed"}])
             return False, ""
 
         meta["tags"] = self.llm._normalize_tags(meta.get("tags", []))
         meta["tags"] = self.llm._verify_tags_grounded(meta["tags"], content)
-        meta["triplets"] = self.llm._verify_triplets_grounded(
-            meta.get("triplets", []), content
-        )
+        meta["triplets"] = self.llm._verify_triplets_grounded(meta.get("triplets", []), content)
         self.db.save_enrichment(chunk_id, meta)
 
         if tokens < MIN_TOKENS_FOR_QA:
             return True, meta.get("summary", "")
 
         candidates = self.llm.generate_question_candidates(chunk, context_str)
-        all_valid_qa: List[Dict] = []
-        rejected_qa: List[Dict] = []
+        all_valid_qa: list[dict] = []
+        rejected_qa: list[dict] = []
 
         for i, cand in enumerate(candidates):
             question = cand.get("question", "").strip()
@@ -619,24 +656,26 @@ class EnrichmentManager:
                     )
                     continue
             else:
-                is_grounded, reason = _quote_is_grounded(source_quote, content)
-                if not is_grounded:
+                # The stored quote becomes the exact chunk text, never the model's paraphrase.
+                span = verify.locate_quote(source_quote, content)
+                if span is None:
                     rejected_qa.append(
                         {
                             "level": level,
                             "question": question,
                             "answer": "",
-                            "reason": f"Weak quote: {reason}",
+                            "reason": "Weak quote: not found in chunk",
                         }
                     )
                     continue
+                source_quote = cand["source_quote"] = span
 
-            answer = self.llm.generate_reference_answer(question, content, source_quote)
+            # Combined prompt sets already return the answer with the question.
+            answer = (cand.get("answer") or "").strip() or self.llm.generate_reference_answer(
+                question, content, source_quote
+            )
 
-            if (
-                not answer
-                or "NOT ENOUGH INFORMATION" in answer.replace("_", " ").upper()
-            ):
+            if not answer or "NOT ENOUGH INFORMATION" in answer.replace("_", " ").upper():
                 rejected_qa.append(
                     {
                         "level": level,
@@ -646,40 +685,6 @@ class EnrichmentManager:
                     }
                 )
                 continue
-
-            if source_quote and ctype != "math":
-                answer_words = _content_words(answer)
-                quote_words = _content_words(source_quote)
-                if answer_words and quote_words:
-                    overlap = len(answer_words & quote_words) / len(answer_words)
-                    if overlap < 0.12:
-                        sentences = [
-                            s.strip()
-                            for s in re.split(r"(?<=[.!?])\s+", content)
-                            if len(s.strip()) >= 25
-                        ]
-                        best_sent, best_overlap = "", 0.0
-                        for sent in sentences:
-                            sent_words = _content_words(sent)
-                            if sent_words:
-                                sent_overlap = len(answer_words & sent_words) / len(
-                                    answer_words
-                                )
-                                if sent_overlap > best_overlap:
-                                    best_overlap, best_sent = sent_overlap, sent
-                        if best_overlap >= 0.20 and best_sent:
-                            source_quote = best_sent
-                            cand["source_quote"] = best_sent
-                        else:
-                            rejected_qa.append(
-                                {
-                                    "level": level,
-                                    "question": question,
-                                    "answer": answer,
-                                    "reason": f"Quote/answer mismatch",
-                                }
-                            )
-                            continue
 
             if DEFLECTION_PATTERN.search(answer):
                 rejected_qa.append(
@@ -692,9 +697,8 @@ class EnrichmentManager:
                 )
                 continue
 
-            is_valid, reason = self.validator.validate(
-                question, answer, content, source_quote
-            )
+            checker = self.validator if ctype == "math" else self.verifier
+            is_valid, reason = checker.validate(question, answer, content, source_quote)
             if is_valid:
                 cand["answer"] = answer
                 cand["type"] = DIFFICULTY_TYPE.get(level, "Fact")
@@ -709,6 +713,28 @@ class EnrichmentManager:
                     }
                 )
 
+        if all_valid_qa and self.judge is not None and ctype != "math":
+            # Second opinion on the pairs that passed every check. A judge outage is not the pair's fault, so it
+            # aborts the file like an LLM outage (nothing recorded, chunks stay pending).
+            try:
+                verdicts = self.judge.check_many([(c["question"].strip(), c["answer"], content) for c in all_valid_qa])
+            except verify.JudgeUnavailable as e:
+                raise LLMUnavailable(str(e)) from e
+            kept: list[dict] = []
+            for cand, (ok, reason) in zip(all_valid_qa, verdicts):
+                if ok:
+                    kept.append(cand)
+                else:
+                    rejected_qa.append(
+                        {
+                            "level": cand.get("difficulty", "Medium"),
+                            "question": cand["question"].strip(),
+                            "answer": cand["answer"],
+                            "reason": reason,
+                        }
+                    )
+            all_valid_qa = kept
+
         if all_valid_qa:
             self.db.save_questions(chunk_id, all_valid_qa)
         if rejected_qa:
@@ -717,12 +743,14 @@ class EnrichmentManager:
         return True, meta.get("summary", "")
 
     def enrich_single_file(self, file_id: str) -> None:
+        """Raises LLMUnavailable (file left pending) if the server is down or stops answering."""
         chunks = self.db.get_chunks_for_file_ordered(file_id)
         if not chunks:
             return
+        self.llm.check_health()  # fail fast, before touching any chunk
 
         chunk_map = {c["chunk_id"]: c["content"] for c in chunks}
-        history: Deque[str] = deque(maxlen=3)
+        history: deque[str] = deque(maxlen=3)
 
         for chunk in chunks:
             ctype = chunk.get("content_type", "prose")
@@ -734,9 +762,7 @@ class EnrichmentManager:
                 next_id = chunk.get("next_chunk_id")
                 if next_id and next_id in chunk_map:
                     parts.append(f"NEXT: {chunk_map[next_id][:150]}")
-                context_str = (
-                    "\n".join(parts) if parts else "No adjacent structural chunks"
-                )
+                context_str = "\n".join(parts) if parts else "No adjacent structural chunks"
             else:
                 context_str = "History:\n" + "\n".join([f"- {s}" for s in history])
 
@@ -751,19 +777,25 @@ class EnrichmentManager:
                 history.append(summary)
 
     def run(self) -> None:
+        done: set[str] = set()
         while True:
-            files = self.db.get_pending_files(limit=5)
+            files = self.db.get_pending_files(limit=5, exclude=list(done))
             if not files:
                 break
+            done.update(files)
+            server_down = False
             with ThreadPoolExecutor(MAX_WORKERS) as ex:
-                futures = {
-                    ex.submit(self.enrich_single_file, fid): fid for fid in files
-                }
+                futures = {ex.submit(self.enrich_single_file, fid): fid for fid in files}
                 for future in as_completed(futures):
                     try:
                         future.result()
+                    except LLMUnavailable as e:
+                        logger.error(f"{e}. Stopping; unfinished files stay pending.")
+                        server_down = True
                     except Exception as e:
                         logger.error(f"Thread crash: {e}")
+            if server_down:
+                return
 
 
 if __name__ == "__main__":

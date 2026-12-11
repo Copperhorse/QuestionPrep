@@ -396,12 +396,44 @@
       }[state] || state;
   }
 
-  function connectSSE() {
+  // EventSource cannot send an Authorization header, so each connection first trades the
+  // login token for a single-use ticket (valid ~30 s) and puts that in the URL. Tickets are
+  // burned on use, so EVERY (re)connect must fetch a fresh one.
+  function authHeaders() {
+    let token = null;
+    try {
+      token = localStorage.getItem("qp_token");
+    } catch (_) {
+      /* storage blocked */
+    }
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }
+
+  async function fetchEventTicket() {
+    const res = await fetch("/api/events/ticket", {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    if (!res.ok) throw new Error(`ticket request failed (${res.status})`);
+    return (await res.json()).ticket;
+  }
+
+  async function connectSSE() {
     if (eventSource) {
       eventSource.close();
       eventSource = null;
     }
-    eventSource = new EventSource("/api/events");
+    let ticket;
+    try {
+      ticket = await fetchEventTicket();
+    } catch (_) {
+      setConnState("reconnecting");
+      setTimeout(connectSSE, RECONNECT_MS);
+      return;
+    }
+    eventSource = new EventSource(
+      `/api/events?ticket=${encodeURIComponent(ticket)}`,
+    );
     eventSource.onopen = () => {
       setConnState("connected");
       appendLogLine(
@@ -425,7 +457,7 @@
   // ── Status badge polling ────────────────────────────────────────────────────
   async function pollStatus() {
     try {
-      const res = await fetch("/api/status");
+      const res = await fetch("/api/status", { headers: authHeaders() });
       if (!res.ok) return;
       const s = await res.json();
 

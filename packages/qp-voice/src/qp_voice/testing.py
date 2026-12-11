@@ -5,8 +5,10 @@ start = time.perf_counter()
 import torch
 from qwen_asr import Qwen3ASRModel
 
+from qp_voice.asr_model import resolve_asr_model
+
 model = Qwen3ASRModel.from_pretrained(
-    "/home/copper/Desktop/QuestionPrep/QuestionPrep/Qwen3-ASR-0.6B",
+    resolve_asr_model()[0],
     dtype=torch.float32,  # ✅ CPU-safe
     device_map="cpu",  # ✅ correct
     max_inference_batch_size=1,  # ✅ realistic for CPU

@@ -3,10 +3,9 @@ Embedder.py — QA Vector Store + Indexer
 """
 
 import logging
-import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from sentence_transformers import SentenceTransformer
 
@@ -14,6 +13,8 @@ current_file = Path(__file__).resolve()
 project_root = current_file.parents[4]
 if str(project_root) not in sys.path:
     sys.path.append(str(project_root))
+
+from qp_core import models  # noqa: E402  (needs sys.path set above)
 
 CHROMA_DIR = str(project_root / "data" / "chroma_store")
 DB_PATH = str(project_root / "data" / "rag_staging.db")
@@ -43,17 +44,15 @@ class QAVectorStore:
             self.COLLECTION_NAME,
             metadata={"hnsw:space": "cosine"},
         )
-        logger.info(
-            f"QAVectorStore ready — {self._collection.count()} document(s) in collection"
-        )
+        logger.info(f"QAVectorStore ready — {self._collection.count()} document(s) in collection")
 
     def add_qa_pair(
         self,
         question_id: str,
         question_text: str,
         answer_text: str,
-        embedding: List[float],
-        metadata: Optional[Dict[str, Any]] = None,
+        embedding: list[float],
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         combined = f"Question: {question_text}\nAnswer: {answer_text}"
         self._collection.upsert(
@@ -65,11 +64,11 @@ class QAVectorStore:
 
     def query(
         self,
-        query_embedding: List[float],
+        query_embedding: list[float],
         n_results: int = 5,
-        where: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        kwargs: Dict[str, Any] = {
+        where: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
             "query_embeddings": [query_embedding],
             "n_results": n_results,
             "include": ["documents", "metadatas", "distances"],
@@ -78,7 +77,7 @@ class QAVectorStore:
             kwargs["where"] = where
         return self._collection.query(**kwargs)
 
-    def delete_by_ids(self, ids: List[str]) -> None:
+    def delete_by_ids(self, ids: list[str]) -> None:
         """Remove specific document IDs from the collection."""
         if ids:
             self._collection.delete(ids=ids)
@@ -96,15 +95,14 @@ class VectorIndexer:
     def __init__(self, persist_directory: str = CHROMA_DIR, db_path: str = DB_PATH):
         self._store = QAVectorStore(persist_directory)
         self._db_path = db_path
-        self._model: Optional[SentenceTransformer] = None
+        self._model: SentenceTransformer | None = None
 
     def _get_model(self) -> SentenceTransformer:
         if self._model is None:
-            logger.info(f"Loading embedding model: {self.MODEL_NAME}")
-            self._model = SentenceTransformer(self.MODEL_NAME)
+            self._model = models.get_bi_encoder(self.MODEL_NAME)  # shared, loaded once
         return self._model
 
-    def _embed(self, text: str) -> List[float]:
+    def _embed(self, text: str) -> list[float]:
         return self._get_model().encode(text, normalize_embeddings=True).tolist()
 
     # ── Indexing ────────────────────────────────────────────────────────────
@@ -117,9 +115,7 @@ class VectorIndexer:
         questions = db.get_questions_for_file(file_id)
 
         if not questions:
-            logger.warning(
-                f"No questions found for file {file_id[:8]} — nothing to index"
-            )
+            logger.warning(f"No questions found for file {file_id[:8]} — nothing to index")
             return 0
 
         indexed = 0
@@ -141,13 +137,9 @@ class VectorIndexer:
                 )
                 indexed += 1
             except Exception as e:
-                logger.error(
-                    f"Failed to index question {q.get('question_id', '?')}: {e}"
-                )
+                logger.error(f"Failed to index question {q.get('question_id', '?')}: {e}")
 
-        logger.info(
-            f"Indexed {indexed}/{len(questions)} question(s) for file {file_id[:8]}"
-        )
+        logger.info(f"Indexed {indexed}/{len(questions)} question(s) for file {file_id[:8]}")
         return indexed
 
     # ── B12: Deletion ───────────────────────────────────────────────────────
@@ -168,24 +160,18 @@ class VectorIndexer:
                 where={"file_id": file_id},
                 include=["metadatas"],
             )
-            ids_to_delete: List[str] = results.get("ids", [])
+            ids_to_delete: list[str] = results.get("ids", [])
 
             if not ids_to_delete:
-                logger.info(
-                    f"No Chroma embeddings found for file {file_id[:8]} — nothing to delete"
-                )
+                logger.info(f"No Chroma embeddings found for file {file_id[:8]} — nothing to delete")
                 return 0
 
             self._store.delete_by_ids(ids_to_delete)
-            logger.info(
-                f"B12: Deleted {len(ids_to_delete)} Chroma embedding(s) for file {file_id[:8]}"
-            )
+            logger.info(f"B12: Deleted {len(ids_to_delete)} Chroma embedding(s) for file {file_id[:8]}")
             return len(ids_to_delete)
 
         except Exception as e:
-            logger.error(
-                f"B12: Failed to delete Chroma embeddings for {file_id[:8]}: {e}"
-            )
+            logger.error(f"B12: Failed to delete Chroma embeddings for {file_id[:8]}: {e}")
             raise  # re-raise so the caller can log the warning and continue
 
     # ── Semantic search ─────────────────────────────────────────────────────
@@ -194,8 +180,8 @@ class VectorIndexer:
         self,
         query: str,
         n_results: int = 5,
-        file_id: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
+        file_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         embedding = self._embed(query)
         where = {"file_id": file_id} if file_id else None
         raw = self._store.query(embedding, n_results=n_results, where=where)

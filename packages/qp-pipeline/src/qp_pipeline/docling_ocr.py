@@ -4,6 +4,7 @@ import pymupdf
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
+from docling.datamodel.pipeline_options import AcceleratorOptions, AcceleratorDevice
 
 
 class PDFDocumentConverter:
@@ -25,9 +26,7 @@ class PDFDocumentConverter:
         if not self.logger.handlers:
             handler = logging.StreamHandler()
             handler.setLevel(log_level)
-            formatter = logging.Formatter(
-                "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-            )
+            formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
             handler.setFormatter(formatter)
             self.logger.addHandler(handler)
 
@@ -37,10 +36,13 @@ class PDFDocumentConverter:
         self.pipeline_options.do_formula_enrichment = enable_formula_enrichment
         self.logger.debug(f"Formula enrichment: {enable_formula_enrichment}")
 
+        self.pipeline_options.accelerator_options = AcceleratorOptions(
+            device=AcceleratorDevice.AUTO,  # CUDA if available, else MPS/CPU
+            num_threads=4,
+        )
+
         self.converter = DocumentConverter(
-            format_options={
-                InputFormat.PDF: PdfFormatOption(pipeline_options=self.pipeline_options)
-            }
+            format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=self.pipeline_options)}
         )
         self.logger.info("DocumentConverter initialized successfully")
 

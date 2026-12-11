@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "phase-*"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Install dependencies
+        # `uv sync` pulls torch with CUDA wheels on Linux; fine for a CI runner, just large.
+        run: uv sync --frozen
+
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: JS syntax check
+        run: |
+          set -e
+          for f in apps/orchestrator/static/js/*.js apps/orchestrator/sw.js; do
+            case "$f" in *ort.min.js) continue;; esac
+            node --check "$f"
+          done
+
+      - name: Tests
+        run: uv run pytest

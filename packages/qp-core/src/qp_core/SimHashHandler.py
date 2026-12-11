@@ -5,7 +5,7 @@ Handles SimHash generation and duplicate detection
 
 import logging
 import re
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Union
 
 from simhash import Simhash, SimhashIndex
 
@@ -30,9 +30,7 @@ class SimHashHandler:
         if not self.logger.handlers:
             handler = logging.StreamHandler()
             handler.setLevel(log_level)
-            formatter = logging.Formatter(
-                "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-            )
+            formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
             handler.setFormatter(formatter)
             self.logger.addHandler(handler)
 
@@ -58,7 +56,7 @@ class SimHashHandler:
             self.logger.error(f"Error generating simhash: {str(e)}")
             raise
 
-    def _get_ngram_features(self, text: str, width: int = 3) -> List[str]:
+    def _get_ngram_features(self, text: str, width: int = 3) -> list[str]:
         """Generate character n-gram features for SimHash."""
         text = text.lower()
         text = re.sub(r"[^\w]+", "", text)
@@ -70,14 +68,12 @@ class SimHashHandler:
             simhash_value = int(simhash_hex, 16)
             simhash_obj = Simhash(value=simhash_value)
             self.simhash_index.add(file_id, simhash_obj)
-            self.logger.debug(
-                f"Added simhash {simhash_hex} to index for file {file_id}"
-            )
+            self.logger.debug(f"Added simhash {simhash_hex} to index for file {file_id}")
         except Exception as e:
             self.logger.error(f"Error adding to index: {str(e)}")
             raise
 
-    def load_index_from_data(self, data: Union[List[Tuple[str, str]], Dict[str, str]]):
+    def load_index_from_data(self, data: Union[list[tuple[str, str]], dict[str, str]]):
         """
         Load multiple simhashes into the index.
         Supports both Dict {simhash: file_id} and List [(file_id, simhash)].
@@ -105,7 +101,7 @@ class SimHashHandler:
             self.logger.error(f"Error loading index: {str(e)}")
             raise
 
-    def check_duplicate(self, text: str, use_words: bool = False) -> Dict[str, Any]:
+    def check_duplicate(self, text: str, use_words: bool = False) -> dict[str, Any]:
         """Check if document is a duplicate."""
         try:
             # Generate simhash
@@ -119,9 +115,7 @@ class SimHashHandler:
             is_duplicate = len(duplicate_file_ids) > 0
 
             if is_duplicate:
-                self.logger.info(
-                    f"Duplicate detected: {len(duplicate_file_ids)} similar file(s)"
-                )
+                self.logger.info(f"Duplicate detected: {len(duplicate_file_ids)} similar file(s)")
 
             return {
                 "is_duplicate": is_duplicate,

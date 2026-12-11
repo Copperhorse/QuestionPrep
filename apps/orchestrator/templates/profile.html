@@ -10,7 +10,7 @@
             href="https://fonts.googleapis.com/css2?family=Cormorant:ital,wght@0,300;0,400;1,300&family=Inter:wght@400;500;600&family=Lora:ital,wght@0,400;1,400&display=swap"
             rel="stylesheet"
         />
-        <link rel="stylesheet" href="/static/css/styles.css" />
+        <link rel="stylesheet" href="/static/css/styles.css?v={{ asset_v }}" />
         <script
             src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"
             defer
@@ -225,8 +225,8 @@
             }
         </style>
 
-        <script src="/static/js/app.js"></script>
-        <script src="/static/js/status-panel.js" defer></script>
+        <script src="/static/js/app.js?v={{ asset_v }}"></script>
+        <script src="/static/js/status-panel.js?v={{ asset_v }}" defer></script>
         <script>
             document.addEventListener("DOMContentLoaded", async () => {
                 const userId = localStorage.getItem("qp_user_id");

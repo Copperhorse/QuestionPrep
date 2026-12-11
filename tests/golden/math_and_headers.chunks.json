@@ -1,0 +1,46 @@
+[
+  {
+    "content": "Intro text before any heading that describes the scope of this short note in a couple of sentences.",
+    "metadata": {
+      "section_header": "Root",
+      "parent_section": null,
+      "top_header": "Root",
+      "content_type": "prose"
+    },
+    "estimated_tokens": 24,
+    "chunk_index": 0
+  },
+  {
+    "content": "Gradient descent minimises a loss function by repeatedly stepping against its gradient, scaled by a learning rate.",
+    "metadata": {
+      "section_header": "Gradient descent",
+      "parent_section": "Optimisation",
+      "top_header": "Optimisation",
+      "content_type": "prose"
+    },
+    "estimated_tokens": 28,
+    "chunk_index": 1
+  },
+  {
+    "content": "$$\nw_{t+1} = w_t - \\eta \\nabla L(w_t)\n$$",
+    "metadata": {
+      "section_header": "Gradient descent",
+      "parent_section": "Optimisation",
+      "top_header": "Optimisation",
+      "content_type": "math"
+    },
+    "estimated_tokens": 10,
+    "chunk_index": 2
+  },
+  {
+    "content": "A rate that is too large makes the loss diverge, while one that is too small makes training needlessly slow.",
+    "metadata": {
+      "section_header": "Learning rate",
+      "parent_section": "Gradient descent",
+      "top_header": "Optimisation",
+      "content_type": "prose"
+    },
+    "estimated_tokens": 27,
+    "chunk_index": 3
+  }
+]

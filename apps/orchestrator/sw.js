@@ -1,4 +1,4 @@
-const CACHE_NAME = "stresscheck-v1";
+const CACHE_NAME = "stresscheck-v2"; // bump when caching rules change: old entries are purged on activate
 const MODEL_CACHE = "stresscheck-models-v1";
 
 const STATIC_ASSETS = [
@@ -23,8 +23,27 @@ self.addEventListener("install", (e) => {
 });
 
 self.addEventListener("activate", (e) => {
-  e.waitUntil(clients.claim());
+  const keep = [CACHE_NAME, MODEL_CACHE, "stresscheck-wasm-v1"];
+  e.waitUntil(
+    caches
+      .keys()
+      // Drop caches from older versions: v1 held cache-first copies of app.js etc.
+      .then((names) =>
+        Promise.all(names.filter((n) => !keep.includes(n)).map((n) => caches.delete(n))),
+      )
+      .then(() => clients.claim()),
+  );
 });
+
+// App code changes with releases, so it is fetched network-first (the cache is only an
+// offline fallback). Big, immutable files (ONNX runtime, model) stay cache-first.
+function isAppCode(url) {
+  return (
+    url.pathname.startsWith("/static/") &&
+    /\.(js|css|json)$/.test(url.pathname) &&
+    !/\/ort[^/]*$/.test(url.pathname)
+  );
+}
 
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
@@ -33,6 +52,8 @@ self.addEventListener("fetch", (e) => {
   if (url.pathname.endsWith(".mjs")) {
     return; // Don't call e.respondWith — let browser fetch normally
   }
+  // Never cache or intercept API calls: responses are per-user and auth-gated
+  if (url.pathname.startsWith("/api/")) return;
   if (url.pathname.endsWith(".wasm")) {
     e.respondWith(
       caches.open("stresscheck-wasm-v1").then((cache) =>
@@ -51,6 +72,21 @@ self.addEventListener("fetch", (e) => {
   }
   if (url.pathname === "/companion") {
     e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+    return;
+  }
+
+  if (isAppCode(url)) {
+    e.respondWith(
+      fetch(e.request)
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(e.request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(e.request, { ignoreSearch: true })),
+    );
     return;
   }
 
