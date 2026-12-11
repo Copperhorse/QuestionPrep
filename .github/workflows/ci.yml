@@ -18,7 +18,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
 
       - name: Install dependencies
         # `uv sync` pulls torch with CUDA wheels on Linux; fine for a CI runner, just large.
