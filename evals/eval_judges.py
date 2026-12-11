@@ -135,7 +135,8 @@ def score_qa_span(premises, questions, answers):
     from transformers import pipeline
 
     qa = pipeline("question-answering", model="deepset/roberta-base-squad2", revision="main")
-    words = lambda t: set(re.findall(r"[a-z0-9]+", t.lower()))
+    def words(t):
+        return set(re.findall(r"[a-z0-9]+", t.lower()))
     scores = []
     for premise, question, answer in zip(premises, questions, answers):
         out = qa(question=question, context=premise, handle_impossible_answer=True)
@@ -246,8 +247,10 @@ def cmd_report(_args):
         s = data["scores"]
         gs = sorted(s[p["id"]] for p in good)
         thr = gs[int(MAX_FALSE_REJECT * len(gs))]  # at most 3% of good pairs fall below it
-        acc = lambda ps: sum(s[p["id"]] >= thr for p in ps)
-        both = lambda ps: sum(s[p["id"]] >= thr and det_ok[p["id"]] for p in ps)
+        def acc(ps):
+            return sum(s[p["id"]] >= thr for p in ps)
+        def both(ps):
+            return sum(s[p["id"]] >= thr and det_ok[p["id"]] for p in ps)
         print(
             f"=== {data['model']}  hypothesis={data['hypothesis']}  premise={data.get('premise', 'quote')}  ({data['seconds'] / data['pairs']:.2f} s/pair)"
         )

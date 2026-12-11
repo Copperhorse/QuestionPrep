@@ -20,7 +20,6 @@ import os
 import secrets
 import time
 from pathlib import Path
-from typing import Optional
 
 TOKEN_TTL_SECONDS = int(os.environ.get("QP_TOKEN_TTL_SECONDS", str(7 * 24 * 3600)))
 _HEADER = {"alg": "HS256", "typ": "JWT"}
